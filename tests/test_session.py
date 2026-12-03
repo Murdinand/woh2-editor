@@ -51,7 +51,7 @@ def test_add_label_counts_and_bytes(sess):
     h = herd_of(sess)
     before_n = len(h.members)
     res = sess.add_animals(M1, 0, h.index, [{"sex": "F"}, {"sex": "M", "adult": False}])
-    assert res["change"]["label"] == f"+2 Woods Bison to herd #{h.index}"
+    assert res["change"]["label"] == f"+2 Wood Bison to herd #{h.index}"
     assert res["change"]["counts"] == {"added": 2, "removed": 0, "healed": 0, "moved": 0}
     assert res["herd"] == h.index and sess.revision == 1 and sess.dirty
     assert len(sess.editor(M1).pop.herds[h.index].members) == before_n + 2
@@ -158,7 +158,7 @@ def test_remove_and_leader(sess):
     h = herd_of(sess)
     leader, second, third = h.members[:3]
     r = sess.remove_animals(M1, 0, [third])
-    assert r["change"]["label"] == "Removed 1 Woods Bison"
+    assert r["change"]["label"] == "Removed 1 Wood Bison"
     assert r["change"]["counts"]["removed"] == 1 and r["herd"] == h.index
     with pytest.raises(ValueError, match="leads herd"):
         sess.remove_animals(M1, 1, [leader])
@@ -204,7 +204,7 @@ def test_friendly_errors(sess):
     sex = ed.pop.sex(wolf)
     with pytest.raises(ValueError) as e:
         sess.add_animals(M1, 0, h.index, [{"sex": sex, "template_id": wolf.id}])
-    assert str(e.value) == f"Herd #{h.index} is Woods Bison; cannot add Grey Wolf"
+    assert str(e.value) == f"Herd #{h.index} is Wood Bison; cannot add Northwestern Wolf"
     bad = [({"sex": "X"}, "Sex must be F or M"), ({"sex": "F", "age": -1}, "Age"),
            ({"sex": "F", "x_m": 1}, "both x_m and y_m"), ("nope", "must be an object"),
            ({"sex": "F", "template_id": -3}, "does not exist"),
@@ -254,15 +254,15 @@ def test_grow_and_preview_no_state_change(sess):
     assert added == 10                               # F + M counts every new animal
     assert pv["after"]["total"] - pv["before"]["total"] == 10
     r = sess.grow_species(M1, 0, BISON, "by_count", 10)
-    assert r["change"]["label"] == "Grew Woods Bison by 10 animals"
+    assert r["change"]["label"] == "Grew Wood Bison by 10 animals"
     after = sess.editor(M1).species_counts()[BISON]
     assert after == pv["after"]                      # preview equals the real result
     assert sess.editor(M1).world.next_animal_id > s0[1]
 
 
 def test_grow_modes_and_errors(sess):
-    r = sess.grow_species(M1, 0, "Woods Bison", "by_percent", 10, ["mixed"])
-    assert r["change"]["label"].startswith("Grew Woods Bison by 10%")
+    r = sess.grow_species(M1, 0, "Wood Bison", "by_percent", 10, ["mixed"])
+    assert r["change"]["label"].startswith("Grew Wood Bison by 10%")
     r = sess.grow_species(M1, 1, BISON, "to_range", [20, 25], ["mixed", "bachelor"])
     assert "to 20-25" in r["change"]["label"]
     with pytest.raises(ValueError, match="nothing was changed"):

@@ -1,4 +1,5 @@
-"""A minimal stand-in for ``woh2editor.safety`` (M2-B writes the real one in parallel)."""
+"""A minimal stand-in for ``woh2editor.safety`` with the same call shapes as the real module.
+The real module is exercised end to end in tests/test_save_e2e.py."""
 from __future__ import annotations
 
 import os
@@ -31,26 +32,30 @@ def make_fake(tmp_path: Path, *, editable: bool = True, running: bool = False):
             shutil.copyfile(path, dest)
             return dest
 
-        def list(self):
+        def list(self, save_path=None):
             return [{"id": p.stem, "path": str(p), "created": "2026-01-01 00:00:00",
                      "size": p.stat().st_size, "label": ""}
                     for p in sorted(store_dir.glob("*.nrgs"))]
 
         def restore(self, id, target):
+            safety_backup = self.backup(target, "before-restore")
             shutil.copyfile(store_dir / f"{id}.nrgs", target)
+            return {"restored_from": str(store_dir / f"{id}.nrgs"),
+                    "safety_backup": str(safety_backup)}
 
     def safe_write(path, data, opened_stamp, backups):
         mod.calls.append(path)
         if running:
-            raise ValueError("Close the game first")
+            return types.SimpleNamespace(ok=False, problems=["Close the game first"])
         if stamp(path) != opened_stamp:
-            raise ValueError("the game saved since you opened it - reload")
+            return types.SimpleNamespace(ok=False,
+                                         problems=["the game saved since you opened it - reload"])
         b = backups.backup(path)
         tmp = Path(str(path) + ".tmp")
         tmp.write_bytes(data)
         os.replace(tmp, path)
-        return types.SimpleNamespace(backup=str(b), bytes_written=len(data), problems=[],
-                                     stamp=stamp(path))
+        return types.SimpleNamespace(ok=True, backup=str(b), bytes_written=len(data),
+                                     problems=[], new_stamp=stamp(path))
 
     mod.stamp, mod.check_editable = stamp, check_editable
     mod.BackupStore, mod.safe_write = BackupStore, safe_write

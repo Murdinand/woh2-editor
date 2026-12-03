@@ -298,10 +298,8 @@ class EditorApi:
 
     # ---------------------------------------------------------------- M2: save / backups
     def _backups(self, safety):
-        try:
-            return safety.BackupStore(self._path)
-        except TypeError:
-            return safety.BackupStore()
+        # BackupStore(root=None) -> <app data>/backups/<account folder>/...
+        return safety.BackupStore()
 
     def save(self, rev: int) -> dict:
         sess = self._need_session()
@@ -314,8 +312,10 @@ class EditorApi:
             raise ValueError("There are no unsaved changes to save")
         data = sess.save_bytes()
         res = safety.safe_write(self._path, data, self._stamp, self._backups(safety))
-        new_stamp = _field(res, "stamp") or _field(res, "new_stamp") or safety.stamp(self._path)
-        self._stamp = new_stamp
+        if not _field(res, "ok", False):
+            problems = list(_field(res, "problems", None) or []) or ["The save was not written."]
+            raise ValueError(" ".join(problems))
+        self._stamp = _field(res, "new_stamp") or safety.stamp(self._path)
         sess.mark_saved(data)
         backup = _field(res, "backup")
         return {"ok": True, "path": self._path,
@@ -329,7 +329,7 @@ class EditorApi:
         if safety is None:
             return []
         out = []
-        for b in self._backups(safety).list():
+        for b in self._backups(safety).list(self._path):
             created = _field(b, "created")
             out.append({"id": _field(b, "id"), "path": str(_field(b, "path")),
                         "created": created if isinstance(created, (str, int, float, type(None)))
@@ -345,11 +345,12 @@ class EditorApi:
         if safety.game_running():
             raise ValueError("Close Way of the Hunter 2 before restoring a backup")
         store = self._backups(safety)
-        match = next((b for b in store.list() if str(_field(b, "id")) == str(id)), None)
+        match = next((b for b in store.list(self._path) if str(_field(b, "id")) == str(id)), None)
         if match is None:
             raise ValueError(f"No backup with id {id!r}")
-        safety_backup = store.backup(self._path, "before-restore")
-        store.restore(id, self._path)
+        res = store.restore(id, self._path)          # takes its own "before-restore" backup
+        safety_backup = _field(res, "safety_backup") if not isinstance(res, dict) \
+            else res.get("safety_backup")
         self._open(self._path, sess.revision + 1)       # reload; old revisions go stale
         return {"ok": True, "restored_from": str(_field(match, "path")),
                 "safety_backup": str(safety_backup)}

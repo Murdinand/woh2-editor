@@ -216,8 +216,8 @@ def test_mutations_return_shape_and_json(eapi):
     h = bison_herd(eapi)
     r = eapi.quick_add(M1, 0, h["index"], 2, 1, 2)
     json.dumps(r)
-    assert r["rev"] == 1 and r["change"]["label"] == f"+5 Woods Bison to herd #{h['index']}"
-    assert r["herd"]["index"] == h["index"] and r["herd"]["name"] == "Woods Bison"
+    assert r["rev"] == 1 and r["change"]["label"] == f"+5 Wood Bison to herd #{h['index']}"
+    assert r["herd"]["index"] == h["index"] and r["herd"]["name"] == "Wood Bison"
     assert len(r["herd"]["members"]) == h["size"] + 5
     new = next(x for x in r["map"]["herds"] if x["index"] == h["index"])
     assert new["size"] == h["size"] + 5
