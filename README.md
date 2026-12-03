@@ -23,7 +23,7 @@ py -3.12 -m venv .venv
 pip install -e .[dev]
 ```
 
-Oodle support for the game DLL needs Windows. Install the optional `pyooz` extra if you want the pure-Python backend: `pip install -e .[oodle]`.
+Oodle support for the game DLL needs Windows. Install the optional `pyooz` extra to decompress without the game DLL (a compiled Kraken decoder; also used by the tests): `pip install -e .[oodle]`.
 
 ## Running tests
 
