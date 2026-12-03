@@ -30,6 +30,8 @@
     </div>
   </details>
   <label class="toggle"><input type="checkbox" id="live-toggle"> Live animal positions</label>
+  <label class="toggle"><input type="checkbox" id="player-toggle" checked disabled> <span>Show me</span></label>
+  <button type="button" id="centre-btn" disabled>Centre on me</button>
   <span class="spacer"></span>
   <div class="group" id="edit-group" role="group" aria-label="Editing">
     <button type="button" id="undo-btn" data-edit aria-label="Undo (Ctrl+Z)" title="Undo (Ctrl+Z)" disabled>Undo</button>
@@ -95,6 +97,7 @@
       <div id="herd-actions">
         <div class="act-row">
           <button type="button" id="heal-herd-btn" data-edit aria-label="Heal herd">Heal herd</button>
+          <button type="button" id="fitness-btn" data-edit aria-label="Set fitness of the whole herd">Set fitness…</button>
           <button type="button" id="move-btn" data-edit aria-label="Move herd" aria-pressed="false">Move herd</button>
           <button type="button" id="remove-btn" data-edit aria-label="Remove selected animals" disabled>Remove selected</button>
         </div>

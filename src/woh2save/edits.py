@@ -318,6 +318,85 @@ class MapEditor:
                 replace(a, transform=_move(a.transform, dx, dy, dz)) if a.id in moved else a
                 for a in pop.animals]
 
+    # ------------------------------------------------------------ fitness / age
+
+    @staticmethod
+    def _check_fitness(v: object, what: str = "Fitness") -> float:
+        if (isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
+                or not 0.01 <= v <= 1.0):
+            raise ValueError(f"{what} must be a number between 0.01 and 1.00, got {v!r}")
+        return float(v)
+
+    def _replace_animals(self, changes: dict[int, dict]) -> None:
+        pop = self.pop
+        pop.animals = [replace(a, **changes[a.id]) if a.id in changes else a
+                       for a in pop.animals]
+
+    def set_stats(self, ids: Iterable[int], fitness: float | None = None,
+                  age: int | None = None) -> int:
+        """Set fitness (0.01-1.00, stored in ``Animal.quality`` as f32) and/or age (whole
+        years 0-60, juveniles max 3) on the given animals.  Atomic.  Returns how many."""
+        ids = list(ids)
+        if not ids:
+            raise ValueError("no animal ids given")
+        if fitness is None and age is None:
+            raise ValueError("give a fitness and/or an age to set")
+        if fitness is not None:
+            fitness = self._check_fitness(fitness)
+        if age is not None and (not _is_int(age) or not 0 <= age <= 60):
+            raise ValueError(f"Age must be a whole number between 0 and 60, got {age!r}")
+        pop = self.pop
+        by_id = {a.id: a for a in pop.animals}
+        unknown = sorted(set(ids) - set(by_id))
+        if unknown:
+            raise ValueError(f"unknown animal ids: {unknown[:10]}")
+        if age is not None and age > 3:
+            kids = sorted(i for i in set(ids) if by_id[i].flag == 0)
+            if kids:
+                raise ValueError(
+                    f"A juvenile cannot be older than 3 (animal {kids[0]}); "
+                    "pick adults or an age of 3 or less")
+        change: dict = {}
+        if fitness is not None:
+            change["quality"] = fitness
+        if age is not None:
+            change["age"] = age
+        with self._txn():
+            self._replace_animals({i: change for i in set(ids)})
+        return len(set(ids))
+
+    def set_fitness(self, herd: Herd, value: float | None = None, low: float | None = None,
+                    high: float | None = None, ids: Iterable[int] | None = None) -> int:
+        """Give every member of ``herd`` (or only the members listed in ``ids``) one fitness
+        ``value``, or a uniform random fitness in [low, high].  Atomic.  Returns the number
+        of animals changed."""
+        self._check_herd(herd)
+        if not herd.members:
+            raise ValueError("cannot change an empty herd")
+        targets = list(herd.members)
+        if ids is not None:
+            targets = list(dict.fromkeys(ids))
+            if not targets:
+                raise ValueError("no animal ids given")
+            stray = sorted(set(targets) - set(herd.members))
+            if stray:
+                raise ValueError(f"animals {stray[:10]} are not members of herd {herd.index}")
+        if value is not None:
+            if low is not None or high is not None:
+                raise ValueError("give either a value or a low/high range, not both")
+            value = self._check_fitness(value)
+            return self.set_stats(targets, fitness=value)
+        if low is None or high is None:
+            raise ValueError("give a value, or both a low and a high fitness")
+        low = self._check_fitness(low, "Low fitness")
+        high = self._check_fitness(high, "High fitness")
+        if low > high:
+            raise ValueError(f"Low fitness ({low:g}) must not exceed high fitness ({high:g})")
+        with self._txn():
+            self._replace_animals(
+                {m: {"quality": self.rng.uniform(low, high)} for m in targets})
+        return len(targets)
+
     # ------------------------------------------------------------ grow
 
     def grow_species(self, species: str, *, by_percent: float | None = None,

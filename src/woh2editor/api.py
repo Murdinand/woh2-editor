@@ -35,7 +35,9 @@ class _MapData:
                 continue
             members = [pop.animal(m) for m in h.members]
             f = sum(pop.sex(a) == "F" for a in members)
+            fit = sum(a.quality for a in members) / len(members)
             self.herd_rows.append({
+                "mean_fitness": round(fit, 4),
                 "index": h.index, "species": pop.species_name(members[0]),
                 "size": len(members), "F": f, "M": len(members) - f,
                 "juvenile": sum(a.flag == 0 for a in members), "type": editor.herd_type(h),
@@ -138,8 +140,8 @@ class EditorApi:
             herds.append({"index": r["index"], "species": r["species"],
                           "name": common_name(r["species"]), "size": r["size"],
                           "F": r["F"], "M": r["M"], "juvenile": r["juvenile"],
-                          "type": r["type"], "x_m": _m(r["x_cm"]), "y_m": _m(r["y_cm"]),
-                          "img": img})
+                          "type": r["type"], "mean_fitness": r["mean_fitness"],
+                          "x_m": _m(r["x_cm"]), "y_m": _m(r["y_cm"]), "img": img})
         species = [{"key": k, "name": common_name(k), "F": c["F"], "M": c["M"],
                     "juvenile": c["juvenile"], "total": c["total"],
                     "herds": per_species.get(k, 0)}
@@ -151,6 +153,15 @@ class EditorApi:
             "calibration": ({"cm_per_px": cal.cm_per_px, "origin_px": list(cal.origin_px)}
                             if cal else None),
             "species": species, "herds": herds}
+
+    def get_player(self, chunk: str) -> dict | None:
+        p = self._need_session().get_player(chunk)
+        if p is None:
+            return None
+        cal = self._calibrations().get(chunk)
+        img = [round(v, 1) for v in cal.world_to_image(p.x, p.y)] if cal else None
+        return {"x_m": _m(p.x), "y_m": _m(p.y), "z_m": _m(p.z),
+                "yaw_deg": round(p.yaw_deg, 1), "img": img}
 
     def get_map_image(self, chunk: str) -> str | None:
         f = self._image_file(self._calibrations().get(chunk))
@@ -188,7 +199,8 @@ class EditorApi:
             x, y, z = a.transform.location
             members.append({
                 "id": a.id, "sex": pop.sex(a), "juvenile": a.flag == 0, "flag": a.flag,
-                "age": a.age, "quality": a.quality, "seed": a.seed,
+                "age": a.age, "quality": a.quality,
+                "fitness": a.quality, "seed": a.seed,
                 "wounded": bool(he and he.wounded),
                 "min_health": float(min(vals)) if vals else 1.0,
                 "x_m": _m(x), "y_m": _m(y), "z_m": _m(z), "leader": mid == h.members[0]})
@@ -196,6 +208,7 @@ class EditorApi:
         x, y, z = h.transform.location
         return {"index": h.index, "species": sp, "name": common_name(sp),
                 "type": md.editor.herd_type(h), "leader": h.members[0],
+                "mean_fitness": round(sum(m["fitness"] for m in members) / len(members), 4),
                 "x_m": _m(x), "y_m": _m(y), "z_m": _m(z), "members": members}
 
     def set_calibration(self, chunk: str, cm_per_px: float, origin_x_px: float,
@@ -275,6 +288,15 @@ class EditorApi:
                   dz_m: float = 0) -> dict:
         return self._result(chunk, self._need_session().move_herd(
             chunk, rev, herd, dx_m, dy_m, dz_m))
+
+    def set_stats(self, chunk: str, rev: int, ids: list, fitness=None, age=None) -> dict:
+        return self._result(chunk, self._need_session().set_stats(
+            chunk, rev, ids, fitness, age))
+
+    def set_herd_fitness(self, chunk: str, rev: int, herd: int, value=None, low=None,
+                         high=None, ids=None) -> dict:
+        return self._result(chunk, self._need_session().set_herd_fitness(
+            chunk, rev, herd, value, low, high, ids))
 
     def grow_species(self, chunk: str, rev: int, species: str, mode: str, value,
                      include=None, mix: str = "herd") -> dict:
