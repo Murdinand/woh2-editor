@@ -76,21 +76,32 @@ def select_only(page, name):
 
 
 def wait_preview(page):
-    page.wait_for_function("document.getElementById('pop-apply').disabled === false", timeout=5000)
+    page.wait_for_function(
+        "document.getElementById('pop-apply').disabled === false", timeout=5000)
 
 
 def row_cells(page, key):
     return page.locator(f"#pop-table tr[data-species={key}] td").all_inner_texts()
 
 
-def species_total(page, key):
+def _summary(page, key, field):
     return page.evaluate(
-        "k => window.__woh2.api('get_species_summary', 'x').then(r => r.find(s => s.key === k).total)", key)
+        "([k, f]) => window.__woh2.api('get_species_summary', 'x')"
+        ".then(r => r.find(s => s.key === k)[f])", [key, field])
+
+
+def species_total(page, key):
+    return _summary(page, key, "total")
 
 
 def mean_fit(page, key):
+    return _summary(page, key, "mean_fitness")
+
+
+def all_ages(page):
     return page.evaluate(
-        "k => window.__woh2.api('get_species_summary', 'x').then(r => r.find(s => s.key === k).mean_fitness)", key)
+        "Promise.all([0,1,2,3,4].map(i => window.__woh2.api('get_herd','x',i)))"
+        ".then(hs => hs.flatMap(h => h.members.map(m => m.age)))")
 
 
 def counter(page):
@@ -98,7 +109,8 @@ def counter(page):
 
 
 def wait_change(page, text):
-    page.wait_for_function("t => document.getElementById('changes-btn').textContent === t", arg=text)
+    page.wait_for_function(
+        "t => document.getElementById('changes-btn').textContent === t", arg=text)
 
 
 def test_grow_apply_undo(open_page):
@@ -144,15 +156,14 @@ def test_shrink_count_oldest_first(open_page):
     wait_preview(page)
     assert num(row_cells(page, BISON)[0].split("→")[1]) == before - 12
     page.screenshot(path=str(SHOTS / "m3_shrink.png"))
-    ages_before = page.evaluate(
-        "Promise.all([0,1,2,3,4].map(i => window.__woh2.api('get_herd','x',i))).then(hs => hs.flatMap(h => h.members.map(m => m.age)))")
+    ages_before = all_ages(page)
     page.click("#pop-apply")
     page.wait_for_selector("#pop-dialog", state="detached")
     wait_change(page, "1 change")
     assert species_total(page, BISON) == before - 12
-    ages_after = page.evaluate(
-        "Promise.all([0,1,2,3,4].map(i => window.__woh2.api('get_herd','x',i))).then(hs => hs.flatMap(h => h.members.map(m => m.age)))")
-    assert sum(ages_after) / len(ages_after) < sum(ages_before) / len(ages_before)  # old ones went first
+    ages_after = all_ages(page)
+    # the oldest animals went first, so the mean age drops
+    assert sum(ages_after) / len(ages_after) < sum(ages_before) / len(ages_before)
     assert "−12 Woods Bison" in page.locator("#toast").inner_text()
 
 
