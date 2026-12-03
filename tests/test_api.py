@@ -48,10 +48,13 @@ def test_get_map_agrees_with_population(api):
     assert sum(s["total"] for s in m["species"]) == len(ed.pop.animals)
     assert len(m["herds"]) == len([h for h in ed.pop.herds if h.members])
     assert sum(h["size"] for h in m["herds"]) == len(ed.pop.animals)
-    assert m["has_image"] in (True, False) and m["image_size"] == [1558, 1556]
+    assert m["has_image"] in (True, False) and m["image_size"] == [2345, 1757]
+    assert m["calibration"] == {"cm_per_px": 577.5, "origin_px": [932, 876]}
     for h in m["herds"]:
         assert h["F"] + h["M"] == h["size"] and h["type"] in ("single", "bachelor", "mixed")
         assert len(h["img"]) == 2
+        assert h["img"][0] == pytest.approx(h["x_m"] * 100 / 577.5 + 932, abs=0.1)
+        assert h["img"][1] == pytest.approx(h["y_m"] * 100 / 577.5 + 876, abs=0.1)
     assert m["species"][0]["name"] == "Woods Bison"
 
 
@@ -111,8 +114,8 @@ def test_image_lookup_app_data_first(api, tmp_path):
 
 
 def test_set_calibration_persists(api, tmp_path):
-    r = api.set_calibration(M1, 500000, 100, -200)
-    assert r == {"half_extent_cm": 500000.0, "center_offset_cm": [100.0, -200.0]}
+    r = api.set_calibration(M1, 600, 100, -200)
+    assert r == {"cm_per_px": 600.0, "origin_px": [100.0, -200.0]}
     assert api.get_map(M1)["calibration"] == r
     assert (tmp_path / "calibration/new_laurentia.json").is_file()
     b = EditorApi()

@@ -12,8 +12,8 @@ import sys
 
 HERE = pathlib.Path(__file__).parent
 CHUNK = "Game_0/World_0/Map01"
-W, H = 1558, 1556
-E_CM, OX_CM, OY_CM = 510000, -17500, -5000
+W, H = 2345, 1757
+CM_PER_PX, OX_PX, OY_PX = 577.5, 932, 876
 SPECIES = [  # key, name, herd count, (min,max) size
     ("BisonBisonAthabascae", "Woods Bison", 5, (8, 24)),
     ("CervusCanadensis", "Elk", 5, (5, 16)),
@@ -25,8 +25,8 @@ SPECIES = [  # key, name, herd count, (min,max) size
 
 
 def to_img(x_m, y_m):
-    px = (x_m * 100 - OX_CM + E_CM) / (2 * E_CM) * W
-    py = (y_m * 100 - OY_CM + E_CM) / (2 * E_CM) * H
+    px = x_m * 100 / CM_PER_PX + OX_PX
+    py = y_m * 100 / CM_PER_PX + OY_PX
     return [round(px, 1), round(py, 1)]
 
 
@@ -136,12 +136,12 @@ def main():
             "display_name": "New Laurentia",
             "image_size": [W, H],
             "has_image": True,
-            "calibration": {"half_extent_cm": E_CM, "center_offset_cm": [OX_CM, OY_CM]},
+            "calibration": {"cm_per_px": CM_PER_PX, "origin_px": [OX_PX, OY_PX]},
             "species": list(species_tot.values()),
             "herds": herds,
         },
     )
-    dump("set_calibration", {"half_extent_cm": E_CM, "center_offset_cm": [OX_CM, OY_CM]})
+    dump("set_calibration", {"cm_per_px": CM_PER_PX, "origin_px": [OX_PX, OY_PX]})
     for i, d in details.items():
         dump(f"get_herd_{i}", d)
     pts = []

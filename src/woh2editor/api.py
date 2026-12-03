@@ -9,7 +9,13 @@ from woh2save.edits import MapEditor
 from woh2save.world import POPULATION, WorldChunk
 
 from . import paths
-from .calibration import MapCalibration, load_calibrations, override_dir, save_override
+from .calibration import (
+    MapCalibration,
+    builtin_maps_dir,
+    load_calibrations,
+    override_dir,
+    save_override,
+)
 from .species import common_name
 
 
@@ -47,7 +53,7 @@ class EditorApi:
     # ---------------------------------------------------------------- internals
     def _calibrations(self) -> dict[str, MapCalibration]:
         if self._cals is None:
-            self._cals = load_calibrations([paths.repo_root() / "maps", override_dir()])
+            self._cals = load_calibrations([builtin_maps_dir(), override_dir()])
         return self._cals
 
     def _need_save(self) -> SaveFile:
@@ -87,11 +93,10 @@ class EditorApi:
         maps_data: dict[str, _MapData] = {}
         out = []
         for name in save.names():
-            try:
-                has_pop = WorldChunk.parse(save.read(name)).get(POPULATION) is not None
-            except Exception:  # noqa: BLE001 - non-world chunks
+            if "/World_" not in name:
                 continue
-            if not has_pop:
+            world = WorldChunk.parse(save.read(name))
+            if not any(sec.hash == POPULATION for sec in world.sections):
                 continue
             md = _MapData(name, MapEditor(save, name))
             maps_data[name] = md
@@ -124,8 +129,8 @@ class EditorApi:
             "chunk": chunk, "display_name": self._display(chunk),
             "image_size": list(cal.image_size) if cal else None,
             "has_image": self._image_file(cal) is not None,
-            "calibration": ({"half_extent_cm": cal.half_extent_cm,
-                             "center_offset_cm": list(cal.center_offset_cm)} if cal else None),
+            "calibration": ({"cm_per_px": cal.cm_per_px, "origin_px": list(cal.origin_px)}
+                            if cal else None),
             "species": species, "herds": herds}
 
     def get_map_image(self, chunk: str) -> str | None:
@@ -174,18 +179,17 @@ class EditorApi:
                 "type": md.editor.herd_type(h), "leader": h.members[0],
                 "x_m": _m(x), "y_m": _m(y), "z_m": _m(z), "members": members}
 
-    def set_calibration(self, chunk: str, half_extent_cm: float, ox_cm: float,
-                        oy_cm: float) -> dict:
+    def set_calibration(self, chunk: str, cm_per_px: float, origin_x_px: float,
+                        origin_y_px: float) -> dict:
         cal = self._calibrations().get(chunk)
         if cal is None:
             raise ValueError(f"map {chunk!r} has no calibration")
-        if not float(half_extent_cm) > 0:
-            raise ValueError("half_extent_cm must be positive")
-        new = cal.with_extent(half_extent_cm, ox_cm, oy_cm)
+        if not float(cm_per_px) > 0:
+            raise ValueError("cm_per_px must be positive")
+        new = cal.with_linear(cm_per_px, origin_x_px, origin_y_px)
         save_override(new)
         self._calibrations()[chunk] = new
-        return {"half_extent_cm": new.half_extent_cm,
-                "center_offset_cm": list(new.center_offset_cm)}
+        return {"cm_per_px": new.cm_per_px, "origin_px": list(new.origin_px)}
 
 
 __all__ = ["EditorApi"]

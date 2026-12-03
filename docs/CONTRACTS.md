@@ -184,13 +184,15 @@ Two transports, same API:
   `{"ok":false,"error":"message"}`.
 JS must use one helper: `api(method, ...args)` that picks the transport.
 
-## Calibration (`calibration.py`) — M1-A
-`maps/<slug>.json` in the repo (see maps/new_laurentia.json). Image path is relative to the repo
-root / app data dir and may be missing (then the UI shows a grid).
+## Calibration (`calibration.py`) — M1-A, amended in M1-D
+Linear calibration (supports non-square images). `src/woh2editor/maps/<slug>.json` ships in the package
+(see new_laurentia.json; `builtin_maps_dir()`), user overrides in `<app data>/calibration/`. Image path is
+relative to the app data dir, then the repo root (`local/maps/...`), and may be missing (UI shows a grid).
+Legacy JSON with `half_extent_cm`/`center_offset_cm` still loads (cm_per_px = 2E/w, origin = (E-o)/cm_per_px).
 ```python
 @dataclass class MapCalibration: map_chunk, display_name, image, image_size(w,h), orientation,
-    half_extent_cm, center_offset_cm(ox,oy)
-    def world_to_image(self, x, y) -> (px, py)   # x_right_y_down: px=(x-ox+E)/(2E)*w, py=(y-oy+E)/(2E)*h
+    cm_per_px, origin_px(x,y), meta(dict, extra JSON keys)
+    def world_to_image(self, x, y) -> (px, py)   # x_right_y_down: px = x/cm_per_px + origin_px[0], py = y/cm_per_px + origin_px[1]
     def image_to_world(self, px, py) -> (x, y)
 def load_calibrations(dirs: list[Path]) -> dict[str, MapCalibration]   # key = map_chunk
 ```
@@ -204,14 +206,14 @@ default_save_path() -> str | null   # %LOCALAPPDATA%/WOTH2/Saved/SaveGames/Accou
 open_save(path) -> {path, maps:[{chunk, display_name, animals, herds, calibrated}]}   # world chunks with a population
 get_map(chunk) -> {
   chunk, display_name, image_size:[w,h] | null, has_image: bool,
-  calibration:{half_extent_cm, center_offset_cm:[ox,oy]} | null,
+  calibration:{cm_per_px, origin_px:[x,y]} | null,   # amended in M1-D
   species:[{key, name, F, M, juvenile, total, herds}],            # key = scientific e.g. BisonBisonAthabascae
   herds:[{index, species, name, size, F, M, juvenile, type, x_m, y_m, img:[px,py] | null}] }
 get_map_image(chunk) -> "data:image/png;base64,..." | null
 get_animal_points(chunk) -> [[id, herd_index | -1, px, py], ...]   # optional live-position layer
 get_herd(chunk, index) -> {index, species, name, type, leader, x_m, y_m, z_m,
    members:[{id, sex, juvenile, flag, age, quality, seed, wounded, min_health, x_m, y_m, z_m, leader}]}
-set_calibration(chunk, half_extent_cm, ox_cm, oy_cm) -> calibration dict (persisted override)
+set_calibration(chunk, cm_per_px, origin_x_px, origin_y_px) -> {cm_per_px, origin_px} (persisted override)  # amended in M1-D
 ```
 Units: metres in the API (cm / 100). type = single | bachelor | mixed (as MapEditor.herd_type).
 `name` = common name from `species.py` (`COMMON_NAMES = {"BisonBisonAthabascae": "Woods Bison", ...}`,
@@ -229,6 +231,6 @@ Dev server (`devserver.py`): `serve(api, port=8765, open_browser=False)` std-lib
 - Click herd → right side panel: header (name, type, size, leader id, position m), sortable table of
   members (id, sex, age, juvenile, health, quality, leader star). Wounded rows highlighted.
 - Status bar: save path, animal total, cursor world coords (m) via image_to_world (JS port of the formula).
-- Calibration nudge (small panel): ±E, ±ox, ±oy steps with live redraw and a Save button →
-  set_calibration.
+- Calibration nudge (small panel; amended in M1-D): scale (cm/px) ±0.5% / ±5%, origin x and y ±1 px / ±10 px,
+  live redraw and a Save button → set_calibration.
 - No framework, no build step, no external network (Leaflet vendored). Works at 1280x720+.

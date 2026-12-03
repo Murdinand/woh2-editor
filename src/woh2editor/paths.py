@@ -17,11 +17,11 @@ def app_data_dir() -> Path:
 
 
 def repo_root() -> Path:
-    """First ancestor of this file holding both ``maps/`` and ``pyproject.toml``
+    """First ancestor of this file holding ``pyproject.toml`` (source checkout; holds ``local/``)
     (falls back to the grand-parent of ``src``)."""
     here = Path(__file__).resolve()
     for p in here.parents:
-        if (p / "maps").is_dir() and (p / "pyproject.toml").is_file():
+        if (p / "pyproject.toml").is_file():
             return p
     return here.parents[2]
 

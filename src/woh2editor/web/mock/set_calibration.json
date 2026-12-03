@@ -1,7 +1,7 @@
 {
- "half_extent_cm": 510000,
- "center_offset_cm": [
-  -17500,
-  -5000
+ "cm_per_px": 577.5,
+ "origin_px": [
+  932,
+  876
  ]
 }
