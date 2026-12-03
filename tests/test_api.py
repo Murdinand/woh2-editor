@@ -55,7 +55,7 @@ def test_get_map_agrees_with_population(api):
         assert len(h["img"]) == 2
         assert h["img"][0] == pytest.approx(h["x_m"] * 100 / 577.5 + 932, abs=0.1)
         assert h["img"][1] == pytest.approx(h["y_m"] * 100 / 577.5 + 876, abs=0.1)
-    assert m["species"][0]["name"] == "Woods Bison"
+    assert m["species"][0]["name"] == "Wood Bison"
 
 
 def test_uncalibrated_map(api):

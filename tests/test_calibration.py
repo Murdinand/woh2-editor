@@ -67,7 +67,7 @@ def test_override_persisted_under_app_home(tmp_path, monkeypatch):
 
 
 def test_species_names():
-    assert COMMON_NAMES["BisonBisonAthabascae"] == "Woods Bison"
+    assert COMMON_NAMES["BisonBisonAthabascae"] == "Wood Bison"
     assert common_name("SomeNewSpecies") == "Some New Species"
 
 

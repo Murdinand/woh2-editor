@@ -82,7 +82,7 @@ def test_real_ui_flow(tmp_path, monkeypatch):
             assert marker_count(page) == len(herds) == 660
             page.screenshot(path=str(SHOTS / "real_overview.png"))
 
-            # click an isolated Woods Bison herd
+            # click an isolated Wood Bison herd
             pts = {
                 h["index"]: page.evaluate(f"window.__woh2.herdPoint({h['index']})") for h in herds
             }
@@ -95,8 +95,8 @@ def test_real_ui_flow(tmp_path, monkeypatch):
                     if i != h["index"]
                 )
 
-            bison = [h for h in herds if h["name"] == "Woods Bison" and isolated(h)]
-            assert bison, "no isolated Woods Bison herd"
+            bison = [h for h in herds if h["name"] == "Wood Bison" and isolated(h)]
+            assert bison, "no isolated Wood Bison herd"
             herd = max(bison, key=lambda h: h["size"])
             x, y = pts[herd["index"]]
             box = page.locator("#map").bounding_box()
@@ -105,7 +105,7 @@ def test_real_ui_flow(tmp_path, monkeypatch):
             page.wait_for_selector("#herd-panel:not([hidden]) #herd-body tr")
             expected = len(api.get_herd(CHUNK, herd["index"])["members"])
             assert page.locator("#herd-body tr").count() == expected == herd["size"]
-            assert "Woods Bison" in page.locator("#herd-title").inner_text()
+            assert "Wood Bison" in page.locator("#herd-title").inner_text()
             page.screenshot(path=str(SHOTS / "real_herd.png"))
 
             # live positions

@@ -1,4 +1,5 @@
-"""Common names for the species keys (scientific, as ``Population.species_name`` returns)."""
+"""Common names (New Laurentia: the game's own names, from the official map legend;
+Map02/Hub: standard names until checked) for the species keys (scientific, as ``Population.species_name`` returns)."""
 from __future__ import annotations
 
 import re
@@ -7,18 +8,18 @@ COMMON_NAMES: dict[str, str] = {
     # New Laurentia (Map01) and Hub
     "AlcesAlcesAndersoni": "Western Moose",
     "AnasPlatyrhynchos": "Mallard",
-    "AntilocapraAmericana": "Pronghorn",
-    "BisonBisonAthabascae": "Woods Bison",
-    "CanisLupusOccidentalis": "Grey Wolf",
+    "AntilocapraAmericana": "Rocky Mountain Pronghorn",
+    "BisonBisonAthabascae": "Wood Bison",
+    "CanisLupusOccidentalis": "Northwestern Wolf",
     "CervusCanadensisNelsoni": "Rocky Mountain Elk",
-    "GuloGuloLuscus": "Wolverine",
-    "LagopusLeucura": "White-tailed Ptarmigan",
+    "GuloGuloLuscus": "American Wolverine",
+    "LagopusLeucura": "White-Tailed Ptarmigan",
     "LepusAmericanusAmericanus": "Snowshoe Hare",
     "MeleagrisGallopavoSilvestris": "Eastern Wild Turkey",
-    "OdocoileusHemionusHemionus": "Mule Deer",
-    "OdocoileusVirginianusBorealis": "Northern White-tailed Deer",
+    "OdocoileusHemionusHemionus": "Rocky Mountain Mule Deer",
+    "OdocoileusVirginianusBorealis": "White-Tailed Deer",
     "OvisDalliDalli": "Dall Sheep",
-    "SusScrofaScrofa": "Wild Boar",
+    "SusScrofaScrofa": "Central European Boar",
     "UrsusArctosHorribilis": "Grizzly Bear",
     # Map02 (African savanna)
     "AepycerosMelampusMelampus": "Impala",
