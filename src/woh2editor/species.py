@@ -1,5 +1,6 @@
 """Common names (New Laurentia: the game's own names, from the official map legend;
-Map02/Hub: standard names until checked) for the species keys (scientific, as ``Population.species_name`` returns)."""
+Map02/Hub: standard names until checked) for the species keys (scientific, as
+``Population.species_name`` returns)."""
 from __future__ import annotations
 
 import re
