@@ -4,12 +4,33 @@
 // ---------------------------------------------------------------- transport
 const MOCK = new URLSearchParams(location.search).has('mock');
 
+// Transport is decided once. pywebview injects window.pywebview a moment AFTER the page starts,
+// so at startup we cannot tell desktop from dev-server mode by looking. We race: the
+// 'pywebviewready' event vs. a probe of the dev server's /api endpoint.
+let transportPromise = null;
+function transport() {
+  if (transportPromise) return transportPromise;
+  transportPromise = new Promise((resolve, reject) => {
+    if (MOCK) { resolve('mock'); return; }
+    if (window.pywebview && window.pywebview.api) { resolve('pywebview'); return; }
+    let done = false;
+    const finish = (t) => { if (!done) { done = true; resolve(t); } };
+    window.addEventListener('pywebviewready', () => finish('pywebview'), { once: true });
+    fetch('/api/default_save_path', { method: 'POST', body: JSON.stringify({ args: [] }) })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((b) => { if (b && typeof b.ok === 'boolean') finish('http'); })
+      .catch(() => {});
+    setTimeout(() => {
+      if (done) return;
+      if (window.pywebview && window.pywebview.api) finish('pywebview');
+      else { done = true; reject(new Error('Editor backend not reachable (no pywebview bridge, no dev server).')); }
+    }, 10000);
+  });
+  return transportPromise;
+}
+
 async function pywebviewReady() {
-  if (!window.pywebview) return false;
-  if (!window.pywebview.api) {
-    await new Promise((res) => window.addEventListener('pywebviewready', res, { once: true }));
-  }
-  return true;
+  return (await transport()) === 'pywebview';
 }
 
 async function mockCall(method, args) {
@@ -26,11 +47,9 @@ async function mockCall(method, args) {
 }
 
 export async function api(method, ...args) {
-  if (window.pywebview) {
-    await pywebviewReady();
-    return window.pywebview.api[method](...args);
-  }
-  if (MOCK) return mockCall(method, args);
+  const t = await transport();
+  if (t === 'pywebview') return window.pywebview.api[method](...args);
+  if (t === 'mock') return mockCall(method, args);
   const resp = await fetch('/api/' + method, { method: 'POST', body: JSON.stringify({ args }) });
   const body = await resp.json();
   if (!body.ok) throw new Error(body.error || 'API error');
@@ -459,7 +478,7 @@ async function init() {
       if (p) { $('save-path').value = p; await openSave(p); }
     }));
   }
-  const def = await api('default_save_path').catch(() => null);
+  const def = await api('default_save_path').catch((e) => { toast(e.message || String(e)); return null; });
   if (def) $('save-path').value = def;
   if (MOCK && def) await guard(openSave)(def);
 }
