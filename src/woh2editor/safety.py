@@ -151,8 +151,8 @@ def check_editable(save_bytes: bytes) -> tuple[bool, str]:
         return False, ("The animal data in this save isn't fully understood by the editor "
                        "- opened read-only.")
     if digest not in KNOWN_FINGERPRINTS:
-        return False, ("This save was made by a newer game version the editor doesn't know "
-                       "yet - opened read-only.")
+        return False, ("This save's format (game version) isn't one the editor knows "
+                       "yet, so it opened read-only.")
     return True, ""
 
 
