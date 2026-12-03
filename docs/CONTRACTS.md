@@ -340,3 +340,50 @@ reload with SaveFile, verify()==[], every world population parses and validate()
 - M2.5 amendment: `MapEditor.set_fitness(..., ids=None)` and `set_herd_fitness(..., ids=None)` take an
   optional subset of the herd's members (used by the "Set fitness..." dialog on selected rows);
   change `counts` gain an `edited` key; labels for one animal: "Fitness of #id -> 0.33".
+
+---------------------------------------------------------------------------------------------
+# M3 contracts — map-wide population and fitness tools
+
+One dialog, three operations, always preview → apply. Every apply is ONE batch (single undo step).
+Species selection: one, several, or all species on the map. Herd-type filter: mixed / bachelor /
+single (default all). Juveniles never become leaders; leaders are only removed with their whole herd.
+
+## Core (`woh2save.edits.MapEditor`)
+- `grow_species` (exists): by_percent / by_count / to_range. Keep as is.
+- NEW `shrink_species(species, *, by_percent=None, by_count=None, to_range=None,
+  include=..., pick="random", min_herd_size=1, keep_juveniles_ratio=True) -> dict[herd_index, removed ids]`
+  - by_percent / by_count: total animals to remove, spread over the species' herds in proportion
+    to size (largest-remainder, like grow); to_range (lo, hi): herds above hi are cut to a random
+    size in [lo, hi]; herds already in range are untouched.
+  - pick: "random" | "oldest" | "lowest_fitness" | "highest_fitness" — which members go first.
+  - Never removes a leader unless removing the whole herd is explicitly allowed
+    (`allow_empty_herds=False` default → each herd keeps ≥ max(1, min_herd_size)).
+  - Deterministic with the editor seed.
+- NEW `adjust_fitness(species, *, mode, value=None, low=None, high=None, include=..., ids_filter=None)`
+  - mode: "set" (value), "add" (value, may be negative), "multiply" (value), "random" (low, high),
+    "raise_to_min" (value: every animal below value is set to value).
+  - Result always clamped to 0.01..1.00. Returns {animal_id: (old, new)} for changed animals only.
+- species argument everywhere accepts a key, a list of keys, or "*" (all species on the map).
+
+## API (`EditorApi`), all with `rev` and the usual `{rev, map, change}` return
+```
+preview_population(chunk, op, species, params) -> {per_species:[{key, name, before:{F,M,juvenile,total,mean_fitness},
+                      after:{...}}], herds_touched, animals_added, animals_removed, animals_changed}
+apply_population(chunk, rev, op, species, params)
+# op: "grow" | "shrink" | "fitness"; params carries mode/value/low/high/include/pick/... per op
+get_species_summary(chunk) -> [{key, name, F, M, juvenile, total, herds, mean_fitness, min_fitness, max_fitness}]
+```
+Preview must not change state and must equal the apply result exactly (same RNG state copy).
+Change labels: "+152 Wood Bison across 41 herds", "−20% Northwestern Wolf (−81 across 66 herds)",
+"Fitness +0.10 on 517 Wood Bison", "Fitness ≥ 0.60 on 3 species (1,204 animals)".
+
+## UI — "Population tools" dialog (top bar button, disabled when read-only)
+- Left: species checklist with counts + mean fitness, "All" / "None".
+- Operation tabs: Grow / Shrink / Fitness, each with its mode controls and plain-language help.
+  Grow: by % | by count | herds to size range; mix "keep herd ratio".
+  Shrink: by % | by count | herds down to size range; "remove first: random / oldest / lowest fitness / highest fitness"; minimum herd size.
+  Fitness: set to | add | multiply | random between | raise everyone below X to X.
+  Herd types: mixed / bachelor / single checkboxes (all three operations).
+- Preview table (per species before → after: total, F/M/juv, mean fitness) updates on input
+  (debounced); Apply is enabled only after a fresh preview; applying closes the dialog and shows the
+  change in the change list; normal Save flow afterwards.
