@@ -124,3 +124,49 @@ ids match in order; every herd member id exists; no animal in two herds; species
 Map01 of `s2_pre_edit` include 303 `BisonBisonAthabascae` and of `s3_edited_stored` 523.
 Robustness test: mutate one herd (append an existing template-cloned animal with a new id) ->
 to_bytes -> parse again -> consistent and the new id is present.
+
+## Packet D — edit operations (`edits.py`)
+
+High-level, safe edits on one map, built on container/world/population. Ports and generalises
+`legacy/woh2edit.py::edit_population` (the method the game accepted on 2026-12-03).
+
+```python
+@dataclass
+class AddSpec:
+    sex: str                      # 'F' or 'M'
+    adult: bool = True
+    age: int | None = None        # None -> template age ±2 (adults min 3); juveniles keep template age
+    template_id: int | None = None
+    location: tuple[float, float, float] | None = None   # None -> 2.5–9 m from a random adult herd mate
+
+class MapEditor:
+    def __init__(self, save: SaveFile, map_name: str = "Game_0/World_0/Map01", seed: int | None = None)
+    world: WorldChunk; pop: Population
+    # queries
+    def herds_of_species(self, species: str) -> list[Herd]
+    def species_counts(self) -> dict[str, dict[str, int]]   # species -> {'F','M','juvenile','total'}
+    # edits (all raise ValueError with a clear message on invalid input; nothing half-applied)
+    def heal(self, animal_ids: Iterable[int] | None = None) -> int          # returns number healed
+    def add_animals(self, herd: Herd, specs: list[AddSpec]) -> list[int]   # returns new ids
+    def remove_animals(self, ids: Iterable[int]) -> None   # removes from animals/health/state + herd;
+                                                           # refuses to remove a leader unless the whole herd goes
+    def set_leader(self, herd: Herd, animal_id: int) -> None
+    def move_herd(self, herd: Herd, dx: float, dy: float, dz: float = 0.0) -> None   # herd + members
+    def grow_species(self, species: str, *, by_percent: float | None = None, by_count: int | None = None,
+                     to_range: tuple[int, int] | None = None, include: set[str] = {"mixed", "bachelor", "single"},
+                     mix: str = "herd") -> dict[int, list[int]]        # herd.index -> new ids
+    def commit(self) -> None     # write population + next_animal_id back into the SaveFile chunk
+```
+Rules (from what the game accepted): template = random member of same species+sex+adult class in
+the herd, else anywhere on the map; new animal: new id = next_animal_id (then increment),
+quality ±0.08 clamped [0.05,0.95], new random seed, rotation copied, health = template's
+health healed, state = template state's standard 36-byte form (14 zero, u32 4, 18 zero); adults
+inserted after the leader in age order before juveniles, juveniles appended. Species mixing in a
+herd is refused. Herd types: single = 1 member, bachelor = all males, mixed = has females.
+grow by_percent/by_count distributes over that species' herds proportional to size, each chosen
+herd at least 1; to_range fills herds below the range to a random size inside it; mix "herd" keeps
+the herd's F/M/juvenile ratio. Deterministic with a seed.
+Acceptance: unit tests for every method on fixtures (Map01 of s2_pre_edit), invariants via
+`pop.validate()`, a full save round trip (load -> edits -> commit -> to_bytes -> reload -> verify
+== [] and parse again), refusal cases, and a test reproducing the shape of the 2026-12-03 bison
+edit (+5F +1M +2 juveniles to mixed herds, +2M to male groups => 303 -> 523 bison on s2).
