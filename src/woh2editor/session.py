@@ -519,6 +519,242 @@ class EditSession:
 
         return self._apply(chunk, rev, op)
 
+    # ------------------------------------------------------------------ population tools
+
+    _MINUS = "\u2212"
+
+    def _species_keys(self, ed: MapEditor, species) -> list[str]:
+        """"*" (all species), one key / common name, or a list of those -> species keys."""
+        if species == "*":
+            counts = ed.species_counts()
+            return sorted(counts, key=lambda k: (-counts[k]["total"], k))
+        items = [species] if isinstance(species, str) else species
+        if not isinstance(items, (list, tuple)) or not items:
+            raise ValueError("Pick at least one species")
+        return list(dict.fromkeys(self._species_key(ed, s) for s in items))
+
+    @staticmethod
+    def _include(params: dict) -> set[str]:
+        inc = params.get("include")
+        inc = list(_HERD_TYPES) if inc is None else inc
+        if (not isinstance(inc, (list, tuple, set, frozenset)) or not inc
+                or not set(inc) <= set(_HERD_TYPES)):
+            raise ValueError("Herd types to include must be some of: mixed, bachelor, single")
+        return set(inc)
+
+    @staticmethod
+    def _norm_params(params: object) -> dict:
+        """Copy of ``params`` where to_range's ``low``/``high`` become ``value: [lo, hi]``
+        (an explicit ``value`` wins); unknown keys are ignored later, missing ones default."""
+        if not isinstance(params, dict):
+            raise ValueError("Population tool settings must be an object")
+        p = dict(params)
+        if (p.get("mode") == "to_range" and p.get("value") is None
+                and p.get("low") is not None and p.get("high") is not None):
+            p["value"] = [p["low"], p["high"]]
+        return p
+
+    def _population_call(self, op: str, params: object):
+        """Validate ``params`` and return ``run(editor, keys) -> result dict`` (not yet run)."""
+        if not isinstance(params, dict):
+            raise ValueError("Population tool settings must be an object")
+        include = self._include(params)
+        mode = params.get("mode")
+        value = params.get("value")
+        if op == "grow":
+            kw = self._grow_kwargs(mode, value, include)
+            mix = params.get("mix", "herd")
+
+            def run(e: MapEditor, keys: list[str]) -> dict:
+                res = e.grow_species(keys, mix=mix, **kw)
+                return {"added": [i for ids in res.values() for i in ids],
+                        "herds": set(res)}
+            return run
+        if op == "shrink":
+            if mode == "by_percent":
+                if not _is_num(value) or not 0 < value <= 100:
+                    raise ValueError("Percent must be a number above 0 and at most 100")
+                kw = {"by_percent": float(value)}
+            elif mode == "by_count":
+                if not _is_int(value) or value < 1:
+                    raise ValueError("Count must be a whole number, 1 or more")
+                kw = {"by_count": int(value)}
+            elif mode == "to_range":
+                if (not isinstance(value, (list, tuple)) or len(value) != 2
+                        or not all(_is_int(v) for v in value) or not 1 <= value[0] <= value[1]):
+                    raise ValueError(
+                        "Range must be two whole numbers: low, high (1 <= low <= high)")
+                kw = {"to_range": (int(value[0]), int(value[1]))}
+            else:
+                raise ValueError(
+                    f"Unknown shrink mode {mode!r} (use by_percent, by_count or to_range)")
+            pick = params.get("pick", "random")
+            if pick not in ("random", "oldest", "lowest_fitness", "highest_fitness"):
+                raise ValueError("Remove first must be random, oldest, lowest_fitness "
+                                 "or highest_fitness")
+            mhs = params.get("min_herd_size", 1)
+            if not _is_int(mhs) or mhs < 1:
+                raise ValueError("Minimum herd size must be a whole number, 1 or more")
+            kjr = params.get("keep_juveniles_ratio", True)
+            if not isinstance(kjr, bool):
+                raise ValueError("'keep_juveniles_ratio' must be true or false")
+
+            def run(e: MapEditor, keys: list[str]) -> dict:
+                res = e.shrink_species(keys, include=include, pick=pick, min_herd_size=mhs,
+                                       keep_juveniles_ratio=kjr, **kw)
+                return {"removed": [i for ids in res.values() for i in ids],
+                        "herds": set(res)}
+            return run
+        if op == "fitness":
+            if mode not in ("set", "add", "multiply", "random", "raise_to_min"):
+                raise ValueError(f"Unknown fitness mode {mode!r} (use set, add, multiply, "
+                                 "random or raise_to_min)")
+            low, high = params.get("low"), params.get("high")
+            for v in (value, low, high):
+                if v is not None and not _is_num(v):
+                    raise ValueError("Fitness values must be numbers")
+            if mode == "random":
+                kw = {"low": low, "high": high}
+            else:
+                kw = {"value": value}
+
+            def run(e: MapEditor, keys: list[str]) -> dict:
+                res = e.adjust_fitness(keys, mode=mode, include=include, **kw)
+                return {"changed": res}
+            return run
+        raise ValueError(f"Unknown population operation {op!r} (use grow, shrink or fitness)")
+
+    @staticmethod
+    def _species_stats(ed: MapEditor, keys: list[str]) -> dict[str, dict]:
+        pop = ed.pop
+        acc = {k: {"F": 0, "M": 0, "juvenile": 0, "total": 0, "fit": 0.0} for k in keys}
+        for a in pop.animals:
+            c = acc.get(pop.species_name(a))
+            if c is None:
+                continue
+            c[pop.sex(a)] += 1
+            c["total"] += 1
+            c["juvenile"] += a.flag == 0
+            c["fit"] += a.quality
+        return {k: {"F": c["F"], "M": c["M"], "juvenile": c["juvenile"], "total": c["total"],
+                    "mean_fitness": round(c["fit"] / c["total"], 4) if c["total"] else 0.0}
+                for k, c in acc.items()}
+
+    def _population_run(self, ed: MapEditor, op: str, keys: list[str], params: dict) -> dict:
+        """Run the edit on ``ed`` and describe it (shared by preview and apply)."""
+        run = self._population_call(op, params)
+        pop = ed.pop
+        before = self._species_stats(ed, keys)
+        names = {a.id: pop.species_name(a) for a in pop.animals}
+        old_q = {a.id: a.quality for a in pop.animals}
+        res = run(ed, keys)
+        names.update({a.id: pop.species_name(a) for a in pop.animals})
+        added, removed = res.get("added", []), res.get("removed", [])
+        changed = res.get("changed", {})
+        if op == "fitness":
+            herds = len({h.index for h in pop.herds for m in h.members if m in changed})
+            touched = sorted({names[i] for i in changed})
+            per_sp = {k: sum(1 for i in changed if names[i] == k) for k in touched}
+        else:
+            herds = len(res["herds"])
+            ids = added if op == "grow" else removed
+            touched = sorted({names[i] for i in ids})
+            per_sp = {k: sum(1 for i in ids if names[i] == k) for k in touched}
+        return {"before": before, "after": self._species_stats(ed, keys),
+                "added": len(added), "removed": len(removed), "changed": len(changed),
+                "herds": herds, "touched_species": touched, "per_species_n": per_sp,
+                "old_q": old_q, "changed_map": changed}
+
+    def _population_label(self, op: str, params: dict, r: dict) -> str:
+        m = self._MINUS
+        touched = r["touched_species"]
+        n_changed = {"grow": r["added"], "shrink": r["removed"], "fitness": r["changed"]}[op]
+        who = common_name(touched[0]) if len(touched) == 1 else f"{len(touched)} species"
+        herds = f"{r['herds']} herd{'s' if r['herds'] != 1 else ''}"
+        mode, value = params.get("mode"), params.get("value")
+        if op == "grow":
+            return f"+{n_changed:,} {who if len(touched) == 1 else 'animals'} across {herds}" \
+                + ("" if len(touched) == 1 else f" ({who})")
+        if op == "shrink":
+            tail = f"{m}{n_changed:,} across {herds}"
+            if mode == "by_percent":
+                return f"{m}{value:g}% {who} ({tail})"
+            if mode == "by_count":
+                return f"{m}{n_changed:,} {who} across {herds}"
+            return f"{who} herds cut to {value[0]}\u2013{value[1]} ({tail})"
+        n = f"{n_changed:,}"
+        if mode == "set":
+            what = f"set to {value:.2f}"
+        elif mode == "add":
+            what = f"{'+' if value >= 0 else m}{abs(value):.2f}"
+        elif mode == "multiply":
+            what = f"\u00d7{value:g}"
+        elif mode == "random":
+            what = f"randomised {params['low']:.2f}\u2013{params['high']:.2f}"
+        else:
+            what = f"\u2265 {value:.2f}"
+        if len(touched) == 1:
+            return f"Fitness {what} on {n} {who}"
+        return f"Fitness {what} on {who} ({n} animals)"
+
+    def preview_population(self, chunk: str, op: str, species, params: dict) -> dict:
+        """What ``apply_population`` would do right now.  Changes no state: it runs on a copy
+        of the map with a copy of the random generator, so applying right after gives exactly
+        this result.  An edit that would change nothing previews as all zeros (apply refuses)."""
+        params = self._norm_params(params)
+        ed = self.editor(chunk)
+        keys = self._species_keys(ed, species)
+        tmp = MapEditor(self.save, chunk)
+        tmp.rng = random.Random()
+        tmp.rng.setstate(self._rng.getstate())
+        r = self._population_run(tmp, op, keys, params)
+        return {"per_species": [{"key": k, "name": common_name(k), "before": r["before"][k],
+                                 "after": r["after"][k]} for k in keys],
+                "herds_touched": r["herds"], "animals_added": r["added"],
+                "animals_removed": r["removed"], "animals_changed": r["changed"]}
+
+    def apply_population(self, chunk: str, rev: int, op: str, species, params: dict) -> dict:
+        self._require_editable()
+        self._check_rev(rev)
+        params = self._norm_params(params)
+        ed = self.editor(chunk)
+        keys = self._species_keys(ed, species)
+        self._population_call(op, params)            # validate before anything runs
+
+        def do(e: MapEditor):
+            r = self._population_run(e, op, keys, params)
+            if r["added"] + r["removed"] + r["changed"] == 0:
+                raise ValueError("Nothing would change with these settings")
+            counts = ({"added": r["added"]} if op == "grow" else
+                      {"removed": r["removed"]} if op == "shrink" else
+                      {"edited": r["changed"]})
+            return self._population_label(op, params, r), counts
+
+        return self._apply(chunk, rev, do)
+
+    def get_species_summary(self, chunk: str) -> list[dict]:
+        ed = self.editor(chunk)
+        pop = ed.pop
+        acc: dict[str, dict] = {}
+        for a in pop.animals:
+            c = acc.setdefault(pop.species_name(a), {
+                "F": 0, "M": 0, "juvenile": 0, "total": 0, "sum": 0.0,
+                "min": 1.0, "max": 0.0, "herds": 0})
+            c[pop.sex(a)] += 1
+            c["total"] += 1
+            c["juvenile"] += a.flag == 0
+            c["sum"] += a.quality
+            c["min"] = min(c["min"], a.quality)
+            c["max"] = max(c["max"], a.quality)
+        for h in pop.herds:
+            if h.members:
+                acc[pop.species_name(pop.animal(h.members[0]))]["herds"] += 1
+        return [{"key": k, "name": common_name(k), "F": c["F"], "M": c["M"],
+                 "juvenile": c["juvenile"], "total": c["total"], "herds": c["herds"],
+                 "mean_fitness": round(c["sum"] / c["total"], 4),
+                 "min_fitness": round(c["min"], 4), "max_fitness": round(c["max"], 4)}
+                for k, c in sorted(acc.items(), key=lambda kv: (-kv[1]["total"], kv[0]))]
+
     # ------------------------------------------------------------------ undo / redo
 
     def undo(self, rev: int) -> dict:

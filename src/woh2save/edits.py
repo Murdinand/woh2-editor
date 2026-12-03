@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 import random
+import struct
 from collections.abc import Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -31,6 +32,8 @@ __all__ = ["AddSpec", "MapEditor"]
 _STD_STATE = bytes(14) + (4).to_bytes(4, "little") + bytes(18)   # the 36 bytes after the id
 _MAX_ID = 0x7FFFFFFF
 _HERD_TYPES = frozenset({"mixed", "bachelor", "single"})
+_PICKS = frozenset({"random", "oldest", "lowest_fitness", "highest_fitness"})
+_FIT_MODES = frozenset({"set", "add", "multiply", "random", "raise_to_min"})
 
 
 @dataclass
@@ -47,6 +50,10 @@ class AddSpec:
 
 def _is_int(x: object) -> bool:
     return isinstance(x, int) and not isinstance(x, bool)
+
+
+def _f32(v: float) -> float:
+    return struct.unpack("<f", struct.pack("<f", v))[0]
 
 
 def _move(t: Transform, dx: float, dy: float, dz: float) -> Transform:
@@ -399,15 +406,40 @@ class MapEditor:
 
     # ------------------------------------------------------------ grow
 
-    def grow_species(self, species: str, *, by_percent: float | None = None,
+    def _species_keys(self, species: str | Iterable[str]) -> list[str]:
+        """Resolve a species argument: one key, a list of keys, or "*" (every species)."""
+        counts = self.species_counts()
+        if isinstance(species, str):
+            if species == "*":
+                return sorted(counts)
+            keys = [species]
+        else:
+            keys = list(dict.fromkeys(species))
+            if not keys:
+                raise ValueError("no species given")
+        for k in keys:
+            if not isinstance(k, str) or k not in counts:
+                raise ValueError(f"unknown species {k!r}")
+        return keys
+
+    @staticmethod
+    def _check_include(include: Iterable[str]) -> set[str]:
+        include = set(include)
+        if not include or not include <= _HERD_TYPES:
+            raise ValueError(f"include must be a non-empty subset of {sorted(_HERD_TYPES)}")
+        return include
+
+    def grow_species(self, species: str | Iterable[str], *, by_percent: float | None = None,
                      by_count: int | None = None, to_range: tuple[int, int] | None = None,
                      include: Iterable[str] = _HERD_TYPES,
                      mix: str = "herd") -> dict[int, list[int]]:
-        """Grow all matching herds of ``species``.  Exactly one of by_percent / by_count /
-        to_range.  by_percent (of the matching herds' animals) and by_count are totals spread
-        over the matching herds proportional to size (each chosen herd gets at least 1);
-        to_range tops herds smaller than ``lo`` up to a random size in [lo, hi].  New animals
-        keep each herd's F/M/juvenile ratio (``mix="herd"``).  Returns herd.index -> new ids."""
+        """Grow all matching herds of ``species`` (a key, a list of keys or "*").  Exactly one
+        of by_percent / by_count / to_range.  by_percent (of the matching herds' animals) and
+        by_count are totals spread over the matching herds proportional to size (each chosen
+        herd gets at least 1); with several species the amount applies to each species on its
+        own and species without matching herds are skipped.  to_range tops herds smaller than
+        ``lo`` up to a random size in [lo, hi].  New animals keep each herd's F/M/juvenile
+        ratio (``mix="herd"``).  Atomic.  Returns herd.index -> new ids."""
         modes = [m for m in (by_percent, by_count, to_range) if m is not None]
         if len(modes) != 1:
             raise ValueError("give exactly one of by_percent, by_count, to_range")
@@ -422,14 +454,23 @@ class MapEditor:
                     or not 1 <= to_range[0] <= to_range[1]):
                 raise ValueError(
                     f"to_range must be (lo, hi) ints with 1 <= lo <= hi, got {to_range!r}")
-        include = set(include)
-        if not include or not include <= _HERD_TYPES:
-            raise ValueError(f"include must be a non-empty subset of {sorted(_HERD_TYPES)}")
+        include = self._check_include(include)
         if mix != "herd":
             raise ValueError(f"unsupported mix {mix!r} (only 'herd')")
-        if species not in self.species_counts():
-            raise ValueError(f"unknown species {species!r}")
-        herds = [h for h in self.herds_of_species(species) if self.herd_type(h) in include]
+        keys = self._species_keys(species)
+        result: dict[int, list[int]] = {}
+        with self._txn():
+            for key in keys:
+                herds = [h for h in self.herds_of_species(key)
+                         if self.herd_type(h) in include]
+                if not herds and len(keys) > 1:
+                    continue
+                result.update(self._grow_one(key, herds, by_percent, by_count, to_range,
+                                             include))
+        return result
+
+    def _grow_one(self, species: str, herds: list[Herd], by_percent, by_count, to_range,
+                  include: set[str]) -> dict[int, list[int]]:
         if not herds:
             if to_range is not None:
                 return {}
@@ -448,12 +489,233 @@ class MapEditor:
             plan = self._distribute(herds, total)
 
         result: dict[int, list[int]] = {}
-        with self._txn():
+        for h in herds:
+            k = plan.get(h.index, 0)
+            if k > 0:
+                result[h.index] = self.add_animals(h, self._ratio_specs(h, k))
+        return result
+
+    # ------------------------------------------------------------ shrink
+
+    def shrink_species(self, species: str | Iterable[str], *, by_percent: float | None = None,
+                       by_count: int | None = None, to_range: tuple[int, int] | None = None,
+                       include: Iterable[str] = _HERD_TYPES, pick: str = "random",
+                       min_herd_size: int = 1, keep_juveniles_ratio: bool = True,
+                       allow_empty_herds: bool = False) -> dict[int, list[int]]:
+        """Remove animals from the matching herds of ``species`` (key, list of keys or "*").
+
+        Exactly one of by_percent (0-100, of the matching animals, rounded to the nearest
+        whole animal) / by_count (total animals) / to_range (lo, hi).  The total is spread over
+        the herds in proportion to their size (largest remainder), never taking a herd below
+        its floor, so a request larger than what can be removed is clamped to that capacity.
+        With several species the amount applies to each species on its own.  to_range cuts
+        every herd above ``hi`` to a random size in [lo, hi] (herds in range are untouched).
+
+        pick: "random" | "oldest" | "lowest_fitness" | "highest_fitness" removes those
+        members first.  keep_juveniles_ratio: the removals are split between adults and
+        juveniles like the herd itself, and ``pick`` ranks within each group.  The leader is
+        never removed; every herd keeps max(1, min_herd_size) animals.  allow_empty_herds
+        lifts the floor to 0 (min_herd_size is then ignored) so whole herds, leaders included,
+        may be removed.  Atomic.  Returns herd.index -> removed ids."""
+        modes = [m for m in (by_percent, by_count, to_range) if m is not None]
+        if len(modes) != 1:
+            raise ValueError("give exactly one of by_percent, by_count, to_range")
+        if by_percent is not None and (isinstance(by_percent, bool)
+                                       or not isinstance(by_percent, (int, float))
+                                       or not math.isfinite(by_percent)
+                                       or not 0 < by_percent <= 100):
+            raise ValueError(f"by_percent must be a number above 0 and at most 100, "
+                             f"got {by_percent!r}")
+        if by_count is not None and (not _is_int(by_count) or by_count < 1):
+            raise ValueError(f"by_count must be an integer >= 1, got {by_count!r}")
+        if to_range is not None and (
+                len(to_range) != 2 or not all(_is_int(v) for v in to_range)
+                or not 1 <= to_range[0] <= to_range[1]):
+            raise ValueError(
+                f"to_range must be (lo, hi) ints with 1 <= lo <= hi, got {to_range!r}")
+        if pick not in _PICKS:
+            raise ValueError(f"pick must be one of {sorted(_PICKS)}, got {pick!r}")
+        if not _is_int(min_herd_size) or min_herd_size < 1:
+            raise ValueError(f"min_herd_size must be an integer >= 1, got {min_herd_size!r}")
+        if not isinstance(keep_juveniles_ratio, bool) or not isinstance(allow_empty_herds, bool):
+            raise ValueError("keep_juveniles_ratio and allow_empty_herds must be true or false")
+        include = self._check_include(include)
+        keys = self._species_keys(species)
+        floor = 0 if allow_empty_herds else min_herd_size
+
+        gone: dict[int, list[int]] = {}
+        for key in keys:
+            herds = [h for h in self.herds_of_species(key) if self.herd_type(h) in include]
+            if not herds:
+                if len(keys) == 1 and to_range is None:
+                    raise ValueError(f"no {key} herds of type {sorted(include)} to shrink")
+                continue
+            if to_range is not None:
+                lo, hi = to_range
+                plan = {}
+                for h in herds:
+                    if len(h.members) > hi:
+                        target = max(self.rng.randint(lo, hi), floor)
+                        if target < len(h.members):
+                            plan[h.index] = len(h.members) - target
+            else:
+                size = sum(len(h.members) for h in herds)
+                total = by_count if by_count is not None else round(size * by_percent / 100.0)
+                caps = [max(len(h.members) - floor, 0) for h in herds]
+                total = min(total, sum(caps))
+                alloc = self._spread(herds, caps, total)
+                plan = {h.index: n for h, n in zip(herds, alloc, strict=True) if n > 0}
             for h in herds:
                 k = plan.get(h.index, 0)
                 if k > 0:
-                    result[h.index] = self.add_animals(h, self._ratio_specs(h, k))
-        return result
+                    gone[h.index] = self._pick_members(h, k, pick, keep_juveniles_ratio)
+        if gone:
+            self.remove_animals([i for ids in gone.values() for i in ids])
+        return gone
+
+    def _spread(self, herds: list[Herd], caps: list[int], total: int) -> list[int]:
+        """Split ``total`` over herds in proportion to size (largest remainder), at most
+        ``caps[i]`` each (a herd at capacity is saturated, the rest re-spread).
+        Requires total <= sum(caps)."""
+        n = len(herds)
+        sizes = [len(h.members) for h in herds]
+        alloc = [0] * n
+        active = [i for i in range(n) if caps[i] > 0]
+        rem = total
+        while rem > 0 and active:
+            size = sum(sizes[i] for i in active)
+            shares = {i: rem * sizes[i] / size for i in active}
+            want = {i: int(shares[i]) for i in active}
+            extra = rem - sum(want.values())
+            for i in sorted(active, key=lambda i: (-(shares[i] - want[i]), i))[:extra]:
+                want[i] += 1
+            full = [i for i in active if want[i] >= caps[i]]
+            if not full:                       # nobody over capacity: done
+                for i in active:
+                    alloc[i] = want[i]
+                break
+            for i in full:                     # saturate them, spread the rest over the others
+                alloc[i] = caps[i]
+                rem -= caps[i]
+            active = [i for i in active if i not in full]
+        return alloc
+
+    def _rank(self, pool: list[Animal], k: int, pick: str) -> list[Animal]:
+        if k <= 0:
+            return []
+        if pick == "random":
+            return self.rng.sample(pool, k)
+        tie = {a.id: self.rng.random() for a in pool}
+        if pick == "oldest":
+            key = lambda a: (-a.age, tie[a.id])                      # noqa: E731
+        elif pick == "lowest_fitness":
+            key = lambda a: (a.quality, tie[a.id])                   # noqa: E731
+        else:
+            key = lambda a: (-a.quality, tie[a.id])                  # noqa: E731
+        return sorted(pool, key=key)[:k]
+
+    def _pick_members(self, herd: Herd, k: int, pick: str, keep_ratio: bool) -> list[int]:
+        members = [self.pop.animal(m) for m in herd.members]
+        if k >= len(members):
+            return list(herd.members)            # whole herd (only with allow_empty_herds)
+        cands = members[1:]                      # the leader never goes on its own
+        juv = [a for a in cands if a.flag == 0]
+        adults = [a for a in cands if a.flag != 0]
+        if keep_ratio and juv and adults:
+            rj, ra = k * len(juv) / len(cands), k * len(adults) / len(cands)
+            kj, ka = int(rj), int(ra)
+            if kj + ka < k:
+                if rj - kj > ra - ka:
+                    kj += 1
+                else:
+                    ka += 1
+            kj, ka = min(kj, len(juv)), min(ka, len(adults))
+            if kj + ka < k:                      # one group ran out: take the rest elsewhere
+                extra = k - kj - ka
+                if len(juv) - kj >= extra:
+                    kj += extra
+                else:
+                    ka += extra
+            picked = self._rank(juv, kj, pick) + self._rank(adults, ka, pick)
+        else:
+            picked = self._rank(cands, k, pick)
+        return [a.id for a in picked]
+
+    # ------------------------------------------------------------ adjust fitness
+
+    def adjust_fitness(self, species: str | Iterable[str], *, mode: str,
+                       value: float | None = None, low: float | None = None,
+                       high: float | None = None, include: Iterable[str] = _HERD_TYPES,
+                       ids_filter: Iterable[int] | None = None
+                       ) -> dict[int, tuple[float, float]]:
+        """Change the fitness of every animal of ``species`` (key, list of keys or "*") that
+        sits in a herd of a ``include`` type (optionally only ids in ``ids_filter``).
+
+        mode: "set" (value), "add" (value, may be negative), "multiply" (value > 0),
+        "random" (uniform in [low, high]), "raise_to_min" (animals below value become value).
+        Results are clamped to 0.01..1.00 and stored as float32.  Atomic.  Returns
+        {animal_id: (old, new)} for the animals whose fitness changed."""
+        if mode not in _FIT_MODES:
+            raise ValueError(f"mode must be one of {sorted(_FIT_MODES)}, got {mode!r}")
+        if mode == "random":
+            if value is not None:
+                raise ValueError("mode 'random' takes low and high, not a value")
+            if low is None or high is None:
+                raise ValueError("give both a low and a high fitness")
+            low = self._check_fitness(low, "Low fitness")
+            high = self._check_fitness(high, "High fitness")
+            if low > high:
+                raise ValueError(
+                    f"Low fitness ({low:g}) must not exceed high fitness ({high:g})")
+        else:
+            if low is not None or high is not None:
+                raise ValueError(f"mode {mode!r} takes a value, not low/high")
+            if (isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not math.isfinite(value)):
+                raise ValueError(f"mode {mode!r} needs a numeric value, got {value!r}")
+            if mode in ("set", "raise_to_min"):
+                value = self._check_fitness(value)
+            elif mode == "multiply" and value <= 0:
+                raise ValueError(f"multiply factor must be above 0, got {value!r}")
+        include = self._check_include(include)
+        keys = set(self._species_keys(species))
+        only = None
+        if ids_filter is not None:
+            only = set(ids_filter)
+            unknown = sorted(only - {a.id for a in self.pop.animals})
+            if unknown:
+                raise ValueError(f"unknown animal ids: {unknown[:10]}")
+        pop = self.pop
+        in_herd = {m for h in pop.herds for m in h.members}
+        eligible = {m for h in pop.herds if h.members and self.herd_type(h) in include
+                    for m in h.members}
+        if include == _HERD_TYPES:             # animals outside any herd count as "all types"
+            eligible |= {a.id for a in pop.animals if a.id not in in_herd}
+        out: dict[int, tuple[float, float]] = {}
+        changes: dict[int, dict] = {}
+        for a in pop.animals:
+            if (a.id not in eligible or (only is not None and a.id not in only)
+                    or pop.species_name(a) not in keys):
+                continue
+            old = a.quality
+            if mode == "set":
+                new = value
+            elif mode == "add":
+                new = old + value
+            elif mode == "multiply":
+                new = old * value
+            elif mode == "random":
+                new = self.rng.uniform(low, high)
+            else:
+                new = max(old, value)
+            new = _f32(min(1.0, max(0.01, new)))
+            if new != old:
+                out[a.id] = (old, new)
+                changes[a.id] = {"quality": new}
+        if changes:
+            with self._txn():
+                self._replace_animals(changes)
+        return out
 
     def _distribute(self, herds: list[Herd], total: int) -> dict[int, int]:
         n = len(herds)
