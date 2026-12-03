@@ -100,13 +100,13 @@ def test_check_editable_tampered_population():
 
 def test_check_editable_changed_population_version():
     ok, reason = check_editable(_tampered(mutate_version=13))
-    assert not ok and "newer game version" in reason
+    assert not ok and "format (game version)" in reason
 
 
 def test_check_editable_unknown_fingerprint(monkeypatch):
     monkeypatch.setattr(safety, "KNOWN_FINGERPRINTS", set())
     ok, reason = check_editable(fixture("s2_pre_edit.nrgs").read_bytes())
-    assert not ok and "newer game version" in reason
+    assert not ok and "format (game version)" in reason
 
 
 # ---- safe_write
