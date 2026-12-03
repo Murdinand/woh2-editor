@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "woh2-editor"
+version = "0.0.1"
+description = "Save editor for Way of the Hunter 2"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+oodle = ["pyooz>=0.0.8"]
+dev = ["pytest>=8", "ruff>=0.6", "pyooz>=0.0.8"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "tests"]
