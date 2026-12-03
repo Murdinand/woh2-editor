@@ -22,7 +22,7 @@ woh2-editor = "woh2editor.__main__:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-woh2editor = ["web/**/*"]
+woh2editor = ["web/**/*", "maps/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -50,9 +50,6 @@ button.primary:hover:not(:disabled) { background: #3570b3; }
 #empty-msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
   color: var(--muted); font-size: 15px; pointer-events: none; }
 .leaflet-container { font: inherit; background: #0f1113; }
-.herd-marker { cursor: pointer; transition: stroke-width .1s; }
-.herd-marker:hover, .herd-marker:focus { stroke: #fff; stroke-width: 3; outline: none; }
-.herd-marker.selected { stroke: #fff; stroke-width: 3.5; }
 .leaflet-tooltip { background: rgba(20,22,25,.95); color: var(--text); border: 1px solid var(--line); box-shadow: none; }
 .leaflet-tooltip-top:before { border-top-color: rgba(20,22,25,.95); }
 .grid-label { color: #6d757d; font-size: 10px; white-space: nowrap; }

@@ -14,7 +14,7 @@ async function pywebviewReady() {
 
 async function mockCall(method, args) {
   if (method === 'set_calibration') {
-    return { half_extent_cm: args[1], center_offset_cm: [args[2], args[3]] };
+    return { cm_per_px: args[1], origin_px: [args[2], args[3]] };
   }
   const file = method === 'get_herd' ? `get_herd_${args[1]}` : method;
   const resp = await fetch(`mock/${file}.json`);
@@ -85,15 +85,15 @@ function speciesColor(key) {
 
 // ---------------------------------------------------------------- calibration math (port of calibration.py)
 const FALLBACK_SIZE = [1000, 1000];
-const FALLBACK_CAL = { half_extent_cm: 510000, center_offset_cm: [0, 0] };
+// grid fallback: 10 km x 10 km world box centred on (0,0) in a 1000 px square
+const FALLBACK_CAL = { cm_per_px: 1000, origin_px: [500, 500] };
 
-function worldToImage(cal, size, xm, ym) {
-  const E = cal.half_extent_cm, [ox, oy] = cal.center_offset_cm;
-  return [((xm * 100 - ox + E) / (2 * E)) * size[0], ((ym * 100 - oy + E) / (2 * E)) * size[1]];
+// linear: px = x_cm / cm_per_px + origin_x (world in metres here, hence *100)
+function worldToImage(cal, xm, ym) {
+  return [(xm * 100) / cal.cm_per_px + cal.origin_px[0], (ym * 100) / cal.cm_per_px + cal.origin_px[1]];
 }
-function imageToWorld(cal, size, px, py) {
-  const E = cal.half_extent_cm, [ox, oy] = cal.center_offset_cm;
-  return [((px / size[0]) * 2 * E + ox - E) / 100, ((py / size[1]) * 2 * E + oy - E) / 100];
+function imageToWorld(cal, px, py) {
+  return [((px - cal.origin_px[0]) * cal.cm_per_px) / 100, ((py - cal.origin_px[1]) * cal.cm_per_px) / 100];
 }
 
 // ---------------------------------------------------------------- state
@@ -111,21 +111,26 @@ const S = {
   herd: null,
 };
 let map, imageLayer, gridLayer, herdLayer, pointLayer, markers = new Map();
-const pointRenderer = () => L.canvas({ padding: 0.3 });
+let pointRenderer, herdRenderer;
 
 // Leaflet CRS.Simple: lat = size_y - py, lng = px
 const toLatLng = (px, py) => [S.size[1] - py, px];
-const herdLatLng = (hd) => toLatLng(...worldToImage(S.cal, S.size, hd.x_m, hd.y_m));
+const herdLatLng = (hd) => toLatLng(...worldToImage(S.cal, hd.x_m, hd.y_m));
 
 // ---------------------------------------------------------------- map
 function initMap() {
   map = L.map('map', { crs: L.CRS.Simple, zoomSnap: 0.25, zoomDelta: 0.5, attributionControl: false,
-    minZoom: -4, maxZoom: 3 });
+    minZoom: -4, maxZoom: 3, preferCanvas: true });
+  // canvas renderers in their own panes: live points below, herd markers on top
+  map.createPane('points').style.zIndex = 410;
+  map.createPane('herds').style.zIndex = 420;
+  pointRenderer = L.canvas({ pane: 'points', padding: 0.3 });
+  herdRenderer = L.canvas({ pane: 'herds', padding: 0.3 });
   herdLayer = L.layerGroup().addTo(map);
   pointLayer = L.layerGroup();
   map.on('mousemove', (e) => {
     if (!S.cal) return;
-    const [x, y] = imageToWorld(S.cal, S.size, e.latlng.lng, S.size[1] - e.latlng.lat);
+    const [x, y] = imageToWorld(S.cal, e.latlng.lng, S.size[1] - e.latlng.lat);
     $('st-cursor').textContent = `x ${fmt(x)} m, y ${fmt(y)} m`;
   });
   map.on('mouseout', () => { $('st-cursor').textContent = 'x — m, y — m'; });
@@ -171,45 +176,43 @@ function drawGrid() {
   }
 }
 
+const herdStyle = (hd, selected) => ({
+  radius: 5 + Math.sqrt(hd.size) * 1.7, color: selected ? '#ffffff' : '#0b0c0e', weight: selected ? 3 : 1.5,
+  fillColor: speciesColor(hd.species), fillOpacity: $('live-toggle').checked ? 0.55 : 0.92,
+});
+
 function drawHerds() {
   herdLayer.clearLayers();
   markers = new Map();
   if (!S.data) return;
   const herds = S.data.herds.filter((hd) => S.visible.has(hd.species)).sort((a, b) => b.size - a.size);
   for (const hd of herds) {
-    const m = L.circleMarker(herdLatLng(hd), {
-      radius: 5 + Math.sqrt(hd.size) * 1.7, color: '#0b0c0e', weight: 1.5, fillColor: speciesColor(hd.species),
-      fillOpacity: 0.92, className: 'herd-marker' + (hd.index === S.selected ? ' selected' : ''),
-    });
+    const m = L.circleMarker(herdLatLng(hd), { ...herdStyle(hd, hd.index === S.selected), renderer: herdRenderer });
     m.bindTooltip(h('span', {}, herdLabel(hd)), { direction: 'top', offset: [0, -6] });
     m.on('click', () => selectHerd(hd.index));
     m.addTo(herdLayer);
-    const el = m.getElement();
-    if (el) {
-      el.setAttribute('tabindex', '0');
-      el.setAttribute('role', 'button');
-      el.setAttribute('aria-label', herdLabel(hd));
-      el.dataset.herd = hd.index;
-      el.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); selectHerd(hd.index); }
-      });
-    }
     markers.set(hd.index, m);
   }
+  // canvas markers have no DOM node: expose the count for assistive tech and tests
+  $('map').dataset.herdMarkers = String(markers.size);
 }
 
 function drawPoints() {
   pointLayer.clearLayers();
+  $('map').dataset.livePoints = '0';
   if (!$('live-toggle').checked || !S.points) return;
   const speciesOf = new Map(S.data.herds.map((hd) => [hd.index, hd.species]));
-  const renderer = pointRenderer();
+  const renderer = pointRenderer;
+  let shown = 0;
   for (const [, hi, px, py] of S.points) {
     if (hi >= 0 && !S.visible.has(speciesOf.get(hi))) continue;
     // points[] px were computed with the server's calibration; re-project through world coords
-    const [xm, ym] = imageToWorld(S.serverCal, S.size, px, py);
+    const [xm, ym] = imageToWorld(S.serverCal, px, py);
     L.circleMarker(herdLatLng({ x_m: xm, y_m: ym }), { renderer, radius: 2.2, weight: 0, fillOpacity: 0.85,
       fillColor: hi >= 0 ? '#ffffff' : '#c9ced3', interactive: false }).addTo(pointLayer);
+    shown++;
   }
+  $('map').dataset.livePoints = String(shown);
 }
 
 function redraw() { drawGrid(); drawHerds(); drawPoints(); }
@@ -287,9 +290,13 @@ const COLUMNS = [
 ];
 
 function setSelected(idx) {
-  if (S.selected != null && markers.has(S.selected)) markers.get(S.selected).getElement()?.classList.remove('selected');
+  const style = (i, sel) => {
+    const hd = S.data?.herds.find((x) => x.index === i);
+    if (hd && markers.has(i)) markers.get(i).setStyle(herdStyle(hd, sel));
+  };
+  if (S.selected != null) style(S.selected, false);
   S.selected = idx;
-  if (idx != null && markers.has(idx)) markers.get(idx).getElement()?.classList.add('selected');
+  if (idx != null) { style(idx, true); markers.get(idx)?.bringToFront(); }
 }
 
 async function selectHerd(index) {
@@ -353,45 +360,45 @@ function renderHerd() {
 
 function closeHerd() {
   const wasOpen = !$('herd-panel').hidden;
-  const idx = S.selected;
   setSelected(null);
   S.herd = null;
   $('herd-panel').hidden = true;
   if (wasOpen && map) {
     map.invalidateSize();
-    const el = markers.get(idx)?.getElement();
-    if (el) el.focus({ preventScroll: true });
   }
 }
 
 // ---------------------------------------------------------------- calibration nudge
+const pct = (p) => ({ label: `${p > 0 ? '+' : '−'}${Math.abs(p)}%`, aria: `${p > 0 ? '+' : ''}${p}%`,
+  apply: (c) => { c.cm_per_px *= 1 + p / 100; } });
+const px = (axis, d) => ({ label: `${d > 0 ? '+' : '−'}${Math.abs(d)}`, aria: `${d > 0 ? '+' : ''}${d} px`,
+  apply: (c) => { c.origin_px[axis] += d; } });
 const CAL_FIELDS = [
-  { id: 'E', label: 'Extent ±E', get: (c) => c.half_extent_cm, set: (c, v) => { c.half_extent_cm = v; }, steps: [-500, -50, 50, 500] },
-  { id: 'ox', label: 'Offset x', get: (c) => c.center_offset_cm[0], set: (c, v) => { c.center_offset_cm[0] = v; }, steps: [-100, -10, 10, 100] },
-  { id: 'oy', label: 'Offset y', get: (c) => c.center_offset_cm[1], set: (c, v) => { c.center_offset_cm[1] = v; }, steps: [-100, -10, 10, 100] },
+  { id: 'scale', label: 'Scale', show: (c) => `${fmt(c.cm_per_px, 1)} cm/px`, steps: [pct(-5), pct(-0.5), pct(0.5), pct(5)] },
+  { id: 'ox', label: 'Origin x', show: (c) => `${fmt(c.origin_px[0], 0)} px`, steps: [px(0, -10), px(0, -1), px(0, 1), px(0, 10)] },
+  { id: 'oy', label: 'Origin y', show: (c) => `${fmt(c.origin_px[1], 0)} px`, steps: [px(1, -10), px(1, -1), px(1, 1), px(1, 10)] },
 ];
-// steps are in metres (values are cm in the API)
 
 function buildCalibRows() {
   const box = $('calib-rows');
   clear(box);
   for (const f of CAL_FIELDS) {
     const val = h('span', { class: 'val', id: `cal-${f.id}` });
-    const btns = h('span', { class: 'btns' }, f.steps.map((s) => h('button', {
-      type: 'button', 'aria-label': `${f.label} ${s > 0 ? '+' : ''}${s} m`,
-      onclick: () => { f.set(S.cal, f.get(S.cal) + s * 100); onCalChanged(); },
-    }, `${s > 0 ? '+' : '−'}${Math.abs(s)}`)));
+    const btns = h('span', { class: 'btns' }, f.steps.map((st) => h('button', {
+      type: 'button', 'aria-label': `${f.label} ${st.aria}`,
+      onclick: () => { st.apply(S.cal); onCalChanged(); },
+    }, st.label)));
     box.append(h('div', { class: 'calib-row' }, h('span', {}, f.label), val, btns));
   }
   refreshCalibValues();
 }
 function refreshCalibValues() {
   if (!S.cal) return;
-  for (const f of CAL_FIELDS) $(`cal-${f.id}`).textContent = `${fmt(f.get(S.cal) / 100, 1)} m`;
+  for (const f of CAL_FIELDS) $(`cal-${f.id}`).textContent = f.show(S.cal);
   const dirty = JSON.stringify(S.cal) !== JSON.stringify(S.savedCal);
   $('calib-save').disabled = !dirty;
   $('calib-reset').disabled = !dirty;
-  $('calib-note').textContent = dirty ? 'Unsaved changes (button steps in metres).' : 'Nudge until herds sit on the right terrain.';
+  $('calib-note').textContent = dirty ? 'Unsaved changes.' : 'Nudge until herds sit on the right terrain.';
 }
 function onCalChanged() { refreshCalibValues(); redraw(); }
 
@@ -402,8 +409,8 @@ function toggleCalib(show) {
 }
 
 const saveCalibration = guard(async () => {
-  const [ox, oy] = S.cal.center_offset_cm;
-  const res = await api('set_calibration', S.data.chunk, S.cal.half_extent_cm, ox, oy);
+  const [ox, oy] = S.cal.origin_px;
+  const res = await api('set_calibration', S.data.chunk, S.cal.cm_per_px, ox, oy);
   S.cal = structuredClone(res);
   S.savedCal = structuredClone(res);
   refreshCalibValues();
@@ -427,6 +434,7 @@ async function init() {
     } else {
       map.removeLayer(pointLayer);
     }
+    drawHerds();
     drawPoints();
   }));
   $('calib-btn').addEventListener('click', () => toggleCalib());
@@ -455,5 +463,11 @@ async function init() {
   if (def) $('save-path').value = def;
   if (MOCK && def) await guard(openSave)(def);
 }
+
+// test hook: screen position (container px) of a herd marker, and the map instance
+window.__woh2 = {
+  herdPoint: (i) => { const m = markers.get(i); if (!m) return null; const p = map.latLngToContainerPoint(m.getLatLng()); return [p.x, p.y]; },
+  get map() { return map; },
+};
 
 init().catch((e) => toast(e.message || String(e)));

@@ -40,22 +40,31 @@ def page(base_url):
         errors = []
         pg.on("pageerror", lambda e: errors.append(str(e)))
         pg.goto(base_url + "/index.html?mock=1")
-        pg.wait_for_selector("path.herd-marker")
+        pg.wait_for_function("document.getElementById('map').dataset.herdMarkers > 0")
         pg.errors = errors
         yield pg
         browser.close()
 
 
+def marker_count(page):
+    return int(page.evaluate("document.getElementById('map').dataset.herdMarkers"))
+
+
+def click_herd(page, index):
+    x, y = page.evaluate(f"window.__woh2.herdPoint({index})")
+    box = page.locator("#map").bounding_box()
+    page.mouse.click(box["x"] + x, box["y"] + y)
+
+
 def test_ui_flow(page):
     herds = json.loads((WEB / "mock" / "get_map.json").read_text())["herds"]
     SHOTS.mkdir(exist_ok=True)
-    markers = page.locator("path.herd-marker")
-    assert markers.count() == len(herds)
+    assert marker_count(page) == len(herds)
     page.screenshot(path=str(SHOTS / "1_overview.png"))
 
-    # click the largest herd (drawn first, so it is underneath; click via dispatch to avoid overlap)
+    # click the largest herd (canvas marker: click its screen position)
     biggest = max(herds, key=lambda h: h["size"])
-    page.locator(f'path.herd-marker[data-herd="{biggest["index"]}"]').dispatch_event("click")
+    click_herd(page, biggest["index"])
     page.wait_for_selector("#herd-panel:not([hidden]) #herd-body tr")
     assert page.locator("#herd-body tr").count() == biggest["size"]
     assert biggest["name"] in page.locator("#herd-title").inner_text()
@@ -71,17 +80,19 @@ def test_ui_flow(page):
     key = first.get_attribute("data-key")
     expect = len(herds) - sum(1 for h in herds if h["species"] == key)
     first.uncheck()
-    assert page.locator("path.herd-marker").count() == expect
+    assert marker_count(page) == expect
     page.click("#sp-all")
-    assert page.locator("path.herd-marker").count() == len(herds)
+    assert marker_count(page) == len(herds)
     page.keyboard.press("Escape")  # closes menu
 
     # calibration panel + live nudge moves markers
     page.click("#calib-btn")
     assert page.locator("#calib-panel").is_visible()
-    before = page.locator("path.herd-marker").first.get_attribute("d")
-    page.click('button[aria-label="Offset x +100 m"]')
-    assert page.locator("path.herd-marker").first.get_attribute("d") != before
+    before = page.evaluate(f"window.__woh2.herdPoint({biggest['index']})")
+    page.click('button[aria-label="Origin x +10 px"]')
+    after = page.evaluate(f"window.__woh2.herdPoint({biggest['index']})")
+    assert after[0] == pytest.approx(
+        before[0] + 10 * page.evaluate("2 ** window.__woh2.map.getZoom()"), abs=0.5)
     assert page.locator("#calib-save").is_enabled()
     page.screenshot(path=str(SHOTS / "3_calibration.png"))
     page.click("#calib-save")
