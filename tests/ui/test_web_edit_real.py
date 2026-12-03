@@ -68,7 +68,7 @@ def test_edit_and_save_through_ui(tmp_path, monkeypatch):
         herd = max((h for h in herds if h["species"] == "BisonBisonAthabascae"
                     and h["type"] == "mixed" and isolated(h)), key=lambda h: h["size"])
         # open the herd panel via the same code path a click uses
-        
+
         x, y = page.evaluate(f"window.__woh2.herdPoint({herd['index']})")
         box = page.locator("#map").bounding_box()
         page.mouse.click(box["x"] + x, box["y"] + y)
@@ -92,7 +92,7 @@ def test_edit_and_save_through_ui(tmp_path, monkeypatch):
         page.click("text=Save to file")
         page.wait_for_selector("#toast:has-text('Saved')")
         page.screenshot(path=str(SHOTS / "m2_real_after_save.png"))
-        
+
         page.wait_for_function("document.getElementById('save-btn').disabled")
         browser.close()
     server.shutdown()
