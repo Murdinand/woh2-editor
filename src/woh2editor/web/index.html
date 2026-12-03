@@ -31,13 +31,45 @@
   </details>
   <label class="toggle"><input type="checkbox" id="live-toggle"> Live animal positions</label>
   <span class="spacer"></span>
+  <div class="group" id="edit-group" role="group" aria-label="Editing">
+    <button type="button" id="undo-btn" data-edit aria-label="Undo (Ctrl+Z)" title="Undo (Ctrl+Z)" disabled>Undo</button>
+    <button type="button" id="redo-btn" data-edit aria-label="Redo (Ctrl+Y)" title="Redo (Ctrl+Y)" disabled>Redo</button>
+    <button type="button" id="changes-btn" aria-label="Show change list" aria-expanded="false" aria-controls="changes-drawer" disabled>No changes</button>
+    <button type="button" id="heal-map-btn" data-edit aria-label="Heal all animals on the map" title="Heal all wounded animals on this map" disabled>Heal all on map</button>
+    <details id="backups-menu" class="menu menu-right">
+      <summary id="backups-summary" aria-label="Backups">Backups</summary>
+      <div class="menu-body wide">
+        <p class="note">Backups of your save. Restoring first backs up the current file.</p>
+        <ul id="backups-list" class="backups"></ul>
+      </div>
+    </details>
+    <button type="button" id="save-btn" class="primary" data-edit aria-label="Save changes to the save file" disabled>Save</button>
+  </div>
   <button type="button" id="calib-btn" aria-expanded="false" aria-controls="calib-panel" disabled>Calibrate</button>
 </header>
+
+<div id="ro-banner" class="banner danger" role="status" hidden></div>
+<div id="newest-banner" class="banner warn" role="status" hidden></div>
 
 <main id="main">
   <div id="map-wrap">
     <div id="map" tabindex="-1"></div>
     <div id="empty-msg">Open a save to see the map.</div>
+
+    <section id="changes-drawer" hidden aria-label="Change list">
+      <header>
+        <h2 id="changes-title">Changes</h2>
+        <span class="spacer"></span>
+        <button type="button" id="discard-btn" data-edit aria-label="Discard all changes">Discard all</button>
+        <button type="button" id="changes-close" aria-label="Close change list">&times;</button>
+      </header>
+      <ol id="changes-list"></ol>
+    </section>
+    <div id="move-bar" hidden role="group" aria-label="Move herd">
+      <span id="move-text">Drag the herd marker to a new position.</span>
+      <button type="button" id="move-apply" class="primary" aria-label="Apply herd move" disabled>Apply</button>
+      <button type="button" id="move-cancel" aria-label="Cancel herd move">Cancel</button>
+    </div>
 
     <section id="calib-panel" hidden aria-label="Calibration nudge">
       <h2>Calibration</h2>
@@ -58,7 +90,34 @@
       </div>
       <button type="button" id="herd-close" aria-label="Close herd panel (Esc)" title="Close (Esc)">&times;</button>
     </header>
-    <dl id="herd-facts"></dl>
+    <div id="herd-top">
+      <dl id="herd-facts"></dl>
+      <div id="herd-actions">
+        <div class="act-row">
+          <button type="button" id="heal-herd-btn" data-edit aria-label="Heal herd">Heal herd</button>
+          <button type="button" id="move-btn" data-edit aria-label="Move herd" aria-pressed="false">Move herd</button>
+          <button type="button" id="remove-btn" data-edit aria-label="Remove selected animals" disabled>Remove selected</button>
+        </div>
+        <form id="quick-add" class="act-row" autocomplete="off">
+          <span class="act-label">Add</span>
+          <label>+F <input type="number" id="qa-f" data-edit min="0" max="99" value="0" aria-label="Females to add"></label>
+          <label>+M <input type="number" id="qa-m" data-edit min="0" max="99" value="0" aria-label="Males to add"></label>
+          <label>+juv <input type="number" id="qa-j" data-edit min="0" max="99" value="0" aria-label="Juveniles to add"></label>
+          <button type="submit" id="qa-btn" data-edit class="primary" aria-label="Add animals to herd">Add</button>
+        </form>
+        <details id="adv-add">
+          <summary>Advanced add</summary>
+          <table id="adv-table" aria-label="Animals to add">
+            <thead><tr><th scope="col">Sex</th><th scope="col">Adult</th><th scope="col">Age</th><th scope="col">Template</th><th scope="col"><span class="sr-only">Remove row</span></th></tr></thead>
+            <tbody id="adv-body"></tbody>
+          </table>
+          <div class="act-row">
+            <button type="button" id="adv-row" data-edit aria-label="Add a row">+ Row</button>
+            <button type="button" id="adv-go" data-edit class="primary" aria-label="Add the rows to the herd">Add rows</button>
+          </div>
+        </details>
+      </div>
+    </div>
     <div id="herd-table-wrap">
       <table id="herd-table">
         <thead><tr id="herd-head"></tr></thead>
@@ -75,6 +134,7 @@
   <span id="st-cursor" aria-live="off">x — m, y — m</span>
 </footer>
 <div id="toast" role="alert" hidden></div>
+<div id="modal-root"></div>
 
 <script src="vendor/leaflet/leaflet.js"></script>
 <script type="module" src="app.js"></script>

@@ -33,7 +33,22 @@ async function pywebviewReady() {
   return (await transport()) === 'pywebview';
 }
 
+// Stateful M2 mock lives in mock/mock_api.js and is only imported in mock mode.
+let mockApiPromise = null;
+function mockApi() {
+  if (!mockApiPromise) {
+    mockApiPromise = import('./mock/mock_api.js').then((m) => m.createMockApi(async (name) => {
+      const r = await fetch(`mock/${name}.json`);
+      if (!r.ok) throw new Error(`mock/${name}.json missing (${r.status})`);
+      return r.json();
+    }, new URLSearchParams(location.search)));
+  }
+  return mockApiPromise;
+}
+
 async function mockCall(method, args) {
+  const m = await mockApi();
+  if (m.handles(method)) return m.call(method, args);
   if (method === 'set_calibration') {
     return { cm_per_px: args[1], origin_px: [args[2], args[3]] };
   }
@@ -68,18 +83,22 @@ function h(tag, attrs = {}, ...kids) {
     else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
     else el.setAttribute(k, v === true ? '' : v);
   }
-  for (const kid of kids.flat()) el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  for (const kid of kids.flat()) {
+    if (kid == null || kid === false) continue;
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
   return el;
 }
 const clear = (el) => { while (el.firstChild) el.removeChild(el.firstChild); };
 
 let toastTimer;
-function toast(msg) {
+function toast(msg, kind = 'error', ms = 6000) {
   const t = $('toast');
   t.textContent = msg;
+  t.className = kind === 'ok' ? 'ok' : '';
   t.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; }, 6000);
+  toastTimer = setTimeout(() => { t.hidden = true; }, ms);
 }
 const guard = (fn) => async (...a) => { try { return await fn(...a); } catch (e) { toast(e.message || String(e)); } };
 
@@ -128,7 +147,17 @@ const S = {
   selected: null,      // herd index
   sort: { key: 'id', dir: 1 },
   herd: null,
+  st: null,            // get_state result (M2)
+  busy: false,         // a mutating call is in flight
+  checked: new Set(),  // ticked member ids in the herd table
+  baselines: new Map(),// chunk -> {name, species} as first seen since open/save (for the save preview)
+  moving: null,        // move-herd mode: {index, ox, oy, dx, dy}
+  drawer: false,
+  adv: [{ sex: 'F', adult: true, age: '', template: '' }],
 };
+const NO_EDIT_STATE = { rev: 0, dirty: false, read_only: true, read_only_reason: 'The editing API is not available in this backend.',
+  can_undo: false, can_redo: false, changes: [], is_newest_save: true, newest_save_path: null };
+const readOnly = () => !S.st || S.st.read_only;
 let map, imageLayer, gridLayer, herdLayer, pointLayer, markers = new Map();
 let pointRenderer, herdRenderer;
 
@@ -168,8 +197,8 @@ async function setupBackdrop() {
   }
   $('map').style.background = img ? '#0f1113' : '#14181c';
   const bounds = [[0, 0], [S.size[1], S.size[0]]];
-  map.setMaxBounds(L.latLngBounds(bounds).pad(0.3));
-  map.invalidateSize();
+  map.setMaxBounds(L.latLngBounds(bounds).pad(0.6));
+  map.invalidateSize({ animate: false });
   map.fitBounds(bounds, { animate: false });
   map.setMinZoom(map.getZoom() - 1);
 }
@@ -269,6 +298,10 @@ function onFilterChanged() {
 async function openSave(path) {
   const res = await api('open_save', path);
   S.save = res;
+  S.baselines = new Map();
+  S.checked = new Set();
+  exitMove();
+  await refreshState();
   const sel = $('map-select');
   clear(sel);
   for (const m of res.maps) {
@@ -281,6 +314,14 @@ async function openSave(path) {
   await loadMap(res.maps[0].chunk);
 }
 
+/** Opening another save while edits are pending needs an in-app confirmation. */
+async function requestOpen(path) {
+  if (S.st?.dirty && !(await confirmModal('Discard unsaved changes?',
+    'You have unsaved changes. Opening another save discards them. Nothing was written to the save file.',
+    { confirmLabel: 'Discard and open', danger: true }))) return;
+  await openSave(path);
+}
+
 async function loadMap(chunk) {
   closeHerd();
   const data = await api('get_map', chunk);
@@ -289,17 +330,27 @@ async function loadMap(chunk) {
   $('live-toggle').checked = false;
   if (map.hasLayer(pointLayer)) map.removeLayer(pointLayer);
   S.visible = new Set(data.species.map((s) => s.key));
+  captureBaseline(data);
   S.cal = data.calibration ? structuredClone(data.calibration) : structuredClone(FALLBACK_CAL);
   S.savedCal = structuredClone(S.cal);
   S.serverCal = structuredClone(S.cal);
   await setupBackdrop();
   $('empty-msg').hidden = true;
   $('calib-btn').disabled = false;
-  $('st-animals').textContent = `${fmt(data.species.reduce((a, s) => a + s.total, 0))} animals · ${data.herds.length} herds`
-    + (data.has_image ? '' : ' · no map image (grid)');
+  updateStatus();
   buildSpeciesMenu();
   buildCalibRows();
   redraw();
+  renderChrome();
+}
+
+function updateStatus() {
+  const data = S.data;
+  $('st-animals').textContent = `${fmt(data.species.reduce((a, s) => a + s.total, 0))} animals · ${data.herds.length} herds`
+    + (data.has_image ? '' : ' · no map image (grid)');
+}
+function captureBaseline(data) {
+  if (!S.baselines.has(data.chunk)) S.baselines.set(data.chunk, { name: data.display_name, species: structuredClone(data.species) });
 }
 
 // ---------------------------------------------------------------- herd panel
@@ -318,18 +369,20 @@ function setSelected(idx) {
   if (idx != null) { style(idx, true); markers.get(idx)?.bringToFront(); }
 }
 
-async function selectHerd(index) {
+async function selectHerd(index, prefetched = null) {
+  if (S.moving && S.moving.index !== index) exitMove();
+  if (S.selected !== index) S.checked = new Set();
   setSelected(index);
   const panel = $('herd-panel');
   const wasHidden = panel.hidden;
   panel.hidden = false;
-  if (wasHidden) map.invalidateSize();
+  if (wasHidden) map.invalidateSize({ animate: false });
   const hd = S.data.herds.find((x) => x.index === index);
   $('herd-title').textContent = hd ? herdLabel(hd) : `Herd ${index}`;
   $('herd-sub').textContent = 'Loading…';
   clear($('herd-body'));
   try {
-    const d = await api('get_herd', S.data.chunk, index);
+    const d = prefetched || await api('get_herd', S.data.chunk, index);
     if (S.selected !== index) return; // user clicked elsewhere meanwhile
     S.herd = d;
     renderHerd();
@@ -342,6 +395,7 @@ async function selectHerd(index) {
 function renderHerd() {
   const d = S.herd;
   const hd = S.data.herds.find((x) => x.index === d.index) || {};
+  const ro = readOnly();
   $('herd-title').textContent = d.name;
   $('herd-sub').textContent = `${d.type} herd · #${d.index}`;
   const facts = $('herd-facts');
@@ -351,14 +405,24 @@ function renderHerd() {
   row('Type', d.type);
   row('Leader ID', d.leader);
   row('Position', `x ${fmt(d.x_m, 1)} m, y ${fmt(d.y_m, 1)} m, z ${fmt(d.z_m, 1)} m`);
+  const ids = new Set(d.members.map((m) => m.id));
+  for (const id of [...S.checked]) if (!ids.has(id)) S.checked.delete(id);
   const head = $('herd-head');
   clear(head);
+  const all = h('input', { type: 'checkbox', id: 'sel-all', 'aria-label': 'Select all animals', disabled: ro });
+  all.checked = d.members.length > 0 && S.checked.size === d.members.length;
+  all.addEventListener('change', () => {
+    S.checked = all.checked ? new Set(d.members.map((m) => m.id)) : new Set();
+    for (const cb of $('herd-body').querySelectorAll('input[type=checkbox]')) { cb.checked = all.checked; syncRowSel(cb); }
+    renderHerdControls();
+  });
+  head.append(h('th', { class: 'chk', scope: 'col' }, all));
   for (const [key, label] of COLUMNS) {
     const th = h('th', { scope: 'col', 'aria-sort': S.sort.key === key ? (S.sort.dir > 0 ? 'ascending' : 'descending') : 'none' },
       h('button', { type: 'button', onclick: () => {
         S.sort = { key, dir: S.sort.key === key ? -S.sort.dir : 1 };
         renderHerd();
-        $('herd-head').querySelector(`th:nth-child(${COLUMNS.findIndex((c) => c[0] === key) + 1}) button`)?.focus();
+        $('herd-head').querySelector(`th:nth-child(${COLUMNS.findIndex((c) => c[0] === key) + 2}) button`)?.focus();
       } }, label));
     head.append(th);
   }
@@ -370,22 +434,448 @@ function renderHerd() {
   const body = $('herd-body');
   clear(body);
   for (const m of rows) {
-    body.append(h('tr', { class: m.wounded ? 'wounded' : '', title: m.wounded ? 'Wounded' : '' },
+    const cb = h('input', { type: 'checkbox', 'aria-label': `Select animal ${m.id}`, 'data-id': m.id, disabled: ro });
+    cb.checked = S.checked.has(m.id);
+    cb.addEventListener('change', () => {
+      cb.checked ? S.checked.add(m.id) : S.checked.delete(m.id);
+      syncRowSel(cb);
+      all.checked = S.checked.size === d.members.length;
+      renderHerdControls();
+    });
+    const lead = m.leader
+      ? h('td', { class: 'star', 'aria-label': 'leader' }, '★')
+      : h('td', {}, h('button', { type: 'button', class: 'mk', 'data-edit': true, disabled: ro || S.busy,
+        'aria-label': `Make animal ${m.id} the leader`, onclick: () => makeLeader(m.id) }, 'Make leader'));
+    const tr = h('tr', { class: m.wounded ? 'wounded' : '', title: m.wounded ? 'Wounded' : '', 'data-id': m.id },
+      h('td', { class: 'chk' }, cb),
       h('td', {}, m.id), h('td', {}, m.sex), h('td', {}, fmt(m.age, 1)), h('td', {}, m.juvenile ? 'yes' : ''),
-      h('td', {}, `${fmt(m.min_health * 100)}%`), h('td', {}, fmt(m.quality, 2)),
-      h('td', { class: 'star', 'aria-label': m.leader ? 'leader' : '' }, m.leader ? '★' : '')));
+      h('td', {}, `${fmt(m.min_health * 100)}%`), h('td', {}, fmt(m.quality, 2)), lead);
+    if (cb.checked) tr.classList.add('sel');
+    body.append(tr);
   }
+  renderAdv();
+  renderChrome();
 }
+function syncRowSel(cb) { cb.closest('tr')?.classList.toggle('sel', cb.checked); }
 
 function closeHerd() {
   const wasOpen = !$('herd-panel').hidden;
+  exitMove();
+  S.checked = new Set();
   setSelected(null);
   S.herd = null;
   $('herd-panel').hidden = true;
   if (wasOpen && map) {
-    map.invalidateSize();
+    map.invalidateSize({ animate: false });
   }
 }
+
+// ---------------------------------------------------------------- modals
+const modalStack = [];
+/** buttons: [{id,label,aria?,primary?,danger?,focus?,value?,onclick?(ctx) -> false keeps the modal open}] */
+function openModal({ title, body, buttons }) {
+  const opener = document.activeElement;
+  const n = modalStack.length;
+  const err = h('div', { class: 'modal-error', role: 'alert', hidden: true });
+  const titleEl = h('h2', { id: `modal-title-${n}` }, title);
+  const foot = h('div', { class: 'modal-foot' });
+  const box = h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleEl.id },
+    titleEl, h('div', { class: 'modal-body' }, body), err, foot);
+  const back = h('div', { class: 'modal-back' }, box);
+  let resolve;
+  const done = new Promise((r) => { resolve = r; });
+  const ctx = { el: box, done, buttons: {},
+    setError(msg) { err.textContent = msg || ''; err.hidden = !msg; },
+    close(value) {
+      const i = modalStack.indexOf(ctx);
+      if (i >= 0) modalStack.splice(i, 1);
+      back.remove();
+      if (opener && opener.focus && document.contains(opener)) opener.focus();
+      resolve(value);
+    } };
+  for (const b of buttons) {
+    const el = h('button', { type: 'button', id: b.id, class: b.primary ? 'primary' : b.danger ? 'danger' : '', 'aria-label': b.aria || b.label,
+      onclick: async () => {
+        if (b.onclick) {
+          const all = Object.values(ctx.buttons);
+          all.forEach((x) => { x.disabled = true; });
+          ctx.setError('');
+          let r;
+          try { r = await b.onclick(ctx); } catch (e) { ctx.setError(e.message || String(e)); r = false; }
+          all.forEach((x) => { x.disabled = false; });
+          if (r === false) return;
+        }
+        ctx.close(b.value);
+      } }, b.label);
+    ctx.buttons[b.id] = el;
+    foot.append(el);
+  }
+  box.addEventListener('keydown', (e) => { // keep Tab inside the dialog
+    if (e.key !== 'Tab') return;
+    const f = [...box.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled)')];
+    if (!f.length) return;
+    const first = f[0], last = f[f.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  });
+  modalStack.push(ctx);
+  $('modal-root').append(back);
+  (buttons.find((b) => b.focus) ? ctx.buttons[buttons.find((b) => b.focus).id] : foot.querySelector('button'))?.focus();
+  return ctx;
+}
+
+/** Resolves true on confirm, false on cancel / Escape. Cancel has focus (safe default). */
+function confirmModal(title, message, { confirmLabel = 'Confirm', danger = false, extra = null } = {}) {
+  const ctx = openModal({ title, body: [h('p', {}, message), extra], buttons: [
+    { id: 'modal-cancel', label: 'Cancel', value: false, focus: true },
+    { id: 'modal-confirm', label: confirmLabel, primary: !danger, danger, value: true },
+  ] });
+  return ctx.done.then((v) => !!v);
+}
+
+// ---------------------------------------------------------------- edit state / chrome
+async function refreshState() {
+  try { S.st = await api('get_state'); } catch (e) { S.st = { ...NO_EDIT_STATE }; }
+  renderChrome();
+}
+
+function pendingCount() { return S.st ? S.st.changes.filter((c) => !c.undone).length : 0; }
+
+function renderChrome() {
+  const st = S.st;
+  const ro = !st || st.read_only;
+  const loaded = !!S.data;
+  const locked = ro || !loaded || S.busy;
+  for (const el of document.querySelectorAll('[data-edit]')) el.disabled = locked;
+  $('undo-btn').disabled = locked || !st.can_undo;
+  $('redo-btn').disabled = locked || !st.can_redo;
+  $('save-btn').disabled = locked || !st.dirty;
+  $('discard-btn').disabled = locked || !st.dirty && !st.can_undo && !st.can_redo;
+  const n = pendingCount();
+  const cb = $('changes-btn');
+  cb.textContent = n ? `${n} change${n === 1 ? '' : 's'}` : 'No changes';
+  cb.disabled = !st || !loaded;
+  cb.setAttribute('aria-label', `Show change list (${n} unsaved)`);
+  const roBanner = $('ro-banner');
+  roBanner.hidden = !(st && st.read_only && S.save);
+  roBanner.textContent = st && st.read_only ? `Read-only: ${st.read_only_reason || 'editing is disabled for this save.'}` : '';
+  const nb = $('newest-banner');
+  const stale = !!(S.save && st && st.is_newest_save === false);
+  nb.hidden = !stale;
+  nb.textContent = stale ? 'This is not your newest save'
+    + (st.newest_save_path ? ` (newest: ${st.newest_save_path})` : '')
+    + '. The game will probably load the newer one, so edits to this file may never show up in game.' : '';
+  renderDrawer();
+  renderHerdControls();
+  if (map) map.invalidateSize({ animate: false });
+}
+
+function renderHerdControls() {
+  const ro = readOnly();
+  const n = S.checked.size;
+  const rm = $('remove-btn');
+  rm.disabled = ro || S.busy || n === 0;
+  rm.textContent = n ? `Remove selected (${n})` : 'Remove selected';
+  rm.setAttribute('aria-label', n ? `Remove ${n} selected animals` : 'Remove selected animals');
+  const mv = $('move-btn');
+  mv.setAttribute('aria-pressed', String(!!S.moving));
+}
+
+function renderDrawer() {
+  const dr = $('changes-drawer');
+  dr.hidden = !S.drawer;
+  $('changes-btn').setAttribute('aria-expanded', String(S.drawer));
+  if (!S.drawer) return;
+  const list = $('changes-list');
+  clear(list);
+  const ch = S.st ? S.st.changes : [];
+  $('changes-title').textContent = `Changes (${pendingCount()})`;
+  if (!ch.length) list.append(h('li', { class: 'empty' }, 'No changes yet.'));
+  for (const c of ch) {
+    list.append(h('li', { class: c.undone ? 'undone' : '', title: c.undone ? 'Undone' : '' }, c.label));
+  }
+  list.scrollTop = list.scrollHeight;
+}
+
+// ---------------------------------------------------------------- mutations
+const STALE_RE = /stale|changed in the meantime|refresh/i;
+
+async function mutate(fn) {
+  if (S.busy || readOnly() || !S.data) return null;
+  S.busy = true;
+  renderChrome();
+  try {
+    const res = await fn(S.st.rev);
+    await afterChange(res.map, res.herd || null);
+    return res;
+  } catch (e) {
+    const msg = e.message || String(e);
+    toast(msg);
+    if (STALE_RE.test(msg)) { try { await afterChange(null); } catch (e2) { /* keep the first error visible */ } }
+    return null;
+  } finally {
+    S.busy = false;
+    renderChrome();
+  }
+}
+
+/** Redraw from a fresh map (the one returned by a mutation, or re-fetched) and keep the herd open. */
+async function afterChange(newMap, hint = null) {
+  const prev = S.herd ? { leader: S.herd.leader, species: S.herd.species, index: S.herd.index } : null;
+  exitMove();
+  S.checked = new Set();
+  const known = new Set(S.data.species.map((x) => x.key));
+  const chunk = S.data.chunk;
+  S.data = newMap || await api('get_map', chunk);
+  for (const sp of S.data.species) if (!known.has(sp.key)) S.visible.add(sp.key);
+  await refreshState();
+  S.selected = null;
+  updateStatus();
+  buildSpeciesMenu();
+  if ($('live-toggle').checked) {
+    S.points = await api('get_animal_points', chunk);
+    S.serverCal = structuredClone(S.savedCal);
+  }
+  redraw();
+  if (prev) await reselect(prev, hint);
+}
+
+async function reselect(prev, hint) {
+  const has = (d) => d && d.members.some((m) => m.id === prev.leader);
+  let found = has(hint) ? hint : null;
+  if (!found) {
+    const order = S.data.herds.filter((x) => x.species === prev.species)
+      .sort((a, b) => (a.index === prev.index ? -1 : b.index === prev.index ? 1 : a.index - b.index));
+    for (const hd of order) {
+      const d = await api('get_herd', S.data.chunk, hd.index);
+      if (has(d)) { found = d; break; }
+    }
+  }
+  if (found) await selectHerd(found.index, found);
+  else closeHerd();
+}
+
+const chunkId = () => S.data.chunk;
+const undo = () => mutate((rev) => api('undo', rev));
+const redo = () => mutate((rev) => api('redo', rev));
+const healMap = () => mutate((rev) => api('heal', chunkId(), rev, 'map', null));
+const healHerd = () => mutate((rev) => api('heal', chunkId(), rev, 'herd', S.herd.index));
+const makeLeader = (id) => mutate((rev) => api('set_leader', chunkId(), rev, S.herd.index, id));
+
+async function quickAdd() {
+  const num = (id) => Math.max(0, Math.min(99, parseInt($(id).value, 10) || 0));
+  const [f, m, j] = [num('qa-f'), num('qa-m'), num('qa-j')];
+  if (!f && !m && !j) { toast('Enter how many females, males or juveniles to add.'); return; }
+  const res = await mutate((rev) => api('quick_add', chunkId(), rev, S.herd.index, f, m, j));
+  if (res) for (const id of ['qa-f', 'qa-m', 'qa-j']) $(id).value = '0';
+}
+
+async function advancedAdd() {
+  const specs = S.adv.map((r) => {
+    const sp = { sex: r.sex, adult: r.adult };
+    if (r.age !== '' && !Number.isNaN(Number(r.age))) sp.age = Number(r.age);
+    if (r.template !== '') sp.template_id = Number(r.template);
+    return sp;
+  });
+  const res = await mutate((rev) => api('add_animals', chunkId(), rev, S.herd.index, specs));
+  if (res) { S.adv = [{ sex: 'F', adult: true, age: '', template: '' }]; if (S.herd) renderAdv(); }
+}
+
+function renderAdv() {
+  const body = $('adv-body');
+  clear(body);
+  const ids = new Set((S.herd ? S.herd.members : []).map((m) => String(m.id)));
+  S.adv.forEach((r, i) => {
+    if (r.template !== '' && !ids.has(String(r.template))) r.template = '';
+    const sex = h('select', { 'aria-label': `Row ${i + 1} sex` }, h('option', { value: 'F' }, 'F'), h('option', { value: 'M' }, 'M'));
+    sex.value = r.sex;
+    sex.addEventListener('change', () => { r.sex = sex.value; });
+    const adult = h('input', { type: 'checkbox', 'aria-label': `Row ${i + 1} adult` });
+    adult.checked = r.adult;
+    adult.addEventListener('change', () => { r.adult = adult.checked; });
+    const age = h('input', { type: 'number', min: 0, max: 40, step: 0.5, placeholder: 'auto', 'aria-label': `Row ${i + 1} age` });
+    age.value = r.age;
+    age.addEventListener('input', () => { r.age = age.value; });
+    const tpl = h('select', { class: 'tpl', 'aria-label': `Row ${i + 1} template animal` }, h('option', { value: '' }, 'auto'),
+      (S.herd ? S.herd.members : []).map((m) => h('option', { value: String(m.id) },
+        `#${m.id} ${m.sex} ${m.juvenile ? 'juv' : 'adult'} ${fmt(m.age, 1)}`)));
+    tpl.value = String(r.template);
+    tpl.addEventListener('change', () => { r.template = tpl.value; });
+    const del = h('button', { type: 'button', 'aria-label': `Remove row ${i + 1}`, 'data-edit': true,
+      onclick: () => { S.adv.splice(i, 1); if (!S.adv.length) S.adv.push({ sex: 'F', adult: true, age: '', template: '' }); renderAdv(); renderChrome(); } }, '×');
+    for (const el of [sex, adult, age, tpl]) el.setAttribute('data-edit', '');
+    body.append(h('tr', {}, h('td', {}, sex), h('td', {}, adult), h('td', {}, age), h('td', {}, tpl), h('td', {}, del)));
+  });
+}
+
+async function removeSelected() {
+  if (!S.herd || !S.checked.size) return;
+  const ids = [...S.checked];
+  const d = S.herd;
+  const whole = ids.length === d.members.length;
+  if (!whole && S.checked.has(d.leader)) {
+    toast(`Animal ${d.leader} is the herd leader. Make another animal the leader first, or select the whole herd.`);
+    return;
+  }
+  const ok = await confirmModal('Remove animals?',
+    `Remove ${ids.length} animal${ids.length === 1 ? '' : 's'} from ${d.name} #${d.index}`
+    + (whole ? ' (this removes the whole herd)' : '') + '? You can undo this until you save.',
+    { confirmLabel: `Remove ${ids.length}`, danger: true });
+  if (!ok) return;
+  await mutate((rev) => api('remove_animals', chunkId(), rev, ids));
+}
+
+// ---------------------------------------------------------------- move herd mode
+let moveLayer = null;
+const distFmt = (m) => `${fmt(m, m < 100 ? 1 : 0)} m`;
+
+function enterMove() {
+  if (!S.herd || readOnly() || S.busy || S.moving) return;
+  const d = S.herd;
+  const origin = herdLatLng({ x_m: d.x_m, y_m: d.y_m });
+  map.invalidateSize({ animate: false });
+  { // keep the handle clear of the panel / map edges
+    const pt = map.latLngToContainerPoint(origin), sz = map.getSize(), pad = 90;
+    const dx = Math.min(0, sz.x - pad - pt.x) + Math.max(0, pad - pt.x);
+    const dy = Math.min(0, sz.y - pad - pt.y) + Math.max(0, pad - pt.y);
+    if (dx || dy) map.panBy([-dx, -dy], { animate: false });
+  }
+  S.moving = { index: d.index, dx: 0, dy: 0 };
+  moveLayer = L.layerGroup().addTo(map);
+  const line = L.polyline([origin, origin], { color: '#5aa9ff', weight: 2, dashArray: '6 5', interactive: false }).addTo(moveLayer);
+  const icon = L.divIcon({ className: '', html: h('div', { class: 'move-handle', 'data-testid': 'move-handle', role: 'img',
+    'aria-label': 'Herd position handle, drag to move' }), iconSize: [26, 26], iconAnchor: [13, 13] });
+  const handle = L.marker(origin, { draggable: true, icon, keyboard: false, zIndexOffset: 2000 }).addTo(moveLayer);
+  const upd = () => {
+    const ll = handle.getLatLng();
+    const [x, y] = imageToWorld(S.cal, ll.lng, S.size[1] - ll.lat);
+    S.moving.dx = Math.round((x - d.x_m) * 10) / 10;
+    S.moving.dy = Math.round((y - d.y_m) * 10) / 10;
+    const dist = Math.hypot(S.moving.dx, S.moving.dy);
+    line.setLatLngs([origin, ll]);
+    $('move-text').textContent = `Moving herd #${d.index}: ${distFmt(dist)} (dx ${fmt(S.moving.dx, 1)} m, dy ${fmt(S.moving.dy, 1)} m)`;
+    $('move-apply').disabled = dist < 0.1 || readOnly();
+  };
+  handle.on('drag', upd);
+  handle.on('dragend', upd);
+  $('move-text').textContent = 'Drag the herd marker to a new position.';
+  $('move-apply').disabled = true;
+  $('move-bar').hidden = false;
+  renderHerdControls();
+}
+
+function exitMove() {
+  if (moveLayer && map) { map.removeLayer(moveLayer); }
+  moveLayer = null;
+  S.moving = null;
+  $('move-bar').hidden = true;
+  renderHerdControls();
+}
+
+async function applyMove() {
+  const mv = S.moving;
+  if (!mv || !S.herd) return;
+  await mutate((rev) => api('move_herd', chunkId(), rev, mv.index, mv.dx, mv.dy, 0));
+}
+
+// ---------------------------------------------------------------- save / backups
+const speciesLine = (t) => `${t.total} (${t.F}F ${t.M}M ${t.juvenile} juv)`;
+
+async function openSavePreview() {
+  if (!S.st?.dirty || S.busy) return;
+  const groups = [];
+  for (const [chunk, base] of S.baselines) {
+    const cur = chunk === S.data.chunk ? S.data : await api('get_map', chunk);
+    const before = new Map(base.species.map((x) => [x.key, x]));
+    const after = new Map(cur.species.map((x) => [x.key, x]));
+    const zero = { total: 0, F: 0, M: 0, juvenile: 0 };
+    const rows = [];
+    for (const key of new Set([...before.keys(), ...after.keys()])) {
+      const b = before.get(key) || zero, a = after.get(key) || zero;
+      if (b.total === a.total && b.F === a.F && b.M === a.M && b.juvenile === a.juvenile) continue;
+      rows.push({ name: (after.get(key) || before.get(key)).name, b, a });
+    }
+    groups.push({ chunk, name: cur.display_name || base.name, rows });
+  }
+  const applied = S.st.changes.filter((c) => !c.undone);
+  const undone = S.st.changes.length - applied.length;
+  const body = [
+    h('p', {}, 'These changes will be written to the save file. A backup of the current file is made first.'),
+    h('p', { class: 'note' }, 'Make sure Way of the Hunter 2 is closed before saving.'),
+    h('h3', {}, `Changes (${applied.length})`),
+    h('ul', { id: 'preview-changes' }, applied.map((c) => h('li', {}, c.label))),
+    undone ? h('p', { class: 'note' }, `${undone} undone change${undone === 1 ? ' is' : 's are'} not included.`) : null,
+    h('h3', {}, 'Animals per species'),
+  ];
+  const any = groups.some((g) => g.rows.length);
+  if (!any) body.push(h('p', { class: 'note' }, 'No population count changes (heals, leaders and moves only).'));
+  for (const g of groups) {
+    if (!g.rows.length) continue;
+    if (groups.length > 1) body.push(h('p', {}, g.name));
+    body.push(h('table', { class: 'cmp', 'data-testid': 'species-compare' },
+      h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Species'), h('th', { scope: 'col' }, 'Before'),
+        h('th', { scope: 'col' }, 'After'), h('th', { scope: 'col' }, 'Change'))),
+      h('tbody', {}, g.rows.map((r) => {
+        const dlt = r.a.total - r.b.total;
+        return h('tr', {}, h('td', {}, r.name), h('td', {}, speciesLine(r.b)), h('td', {}, speciesLine(r.a)),
+          h('td', { class: dlt > 0 ? 'up' : dlt < 0 ? 'down' : '' }, dlt > 0 ? `+${dlt}` : String(dlt)));
+      }))));
+  }
+  const ctx = openModal({ title: 'Save changes', body, buttons: [
+    { id: 'save-cancel', label: 'Cancel', value: false },
+    { id: 'save-confirm', label: 'Save to file', aria: 'Confirm save to file', primary: true, focus: true, onclick: async () => {
+      const res = await api('save', S.st.rev);
+      if (!res || res.ok === false || (res.problems && res.problems.length)) {
+        ctx.setError(`Not saved: ${(res && res.problems && res.problems.join('; ')) || 'the save was refused.'}`);
+        return false;
+      }
+      S.baselines = new Map();
+      captureBaseline(S.data);
+      await refreshState();
+      toast(`Saved. Backup of the previous file: ${res.backup}`, 'ok', 14000);
+      return true;
+    } },
+  ] });
+}
+
+async function loadBackups() {
+  const ul = $('backups-list');
+  clear(ul);
+  if (!S.save) { ul.append(h('li', { class: 'note' }, 'Open a save first.')); return; }
+  let list;
+  try { list = await api('list_backups'); } catch (e) { ul.append(h('li', { class: 'note' }, e.message || String(e))); return; }
+  if (!list.length) ul.append(h('li', { class: 'note' }, 'No backups yet.'));
+  for (const b of list) {
+    ul.append(h('li', {},
+      h('div', { class: 'bk-info' }, h('span', {}, b.label ? `${b.created} · ${b.label}` : b.created),
+        h('span', { class: 'note', title: b.path }, `${(b.size / 1048576).toFixed(1)} MB · ${b.path}`)),
+      h('button', { type: 'button', 'aria-label': `Restore backup from ${b.created}`, onclick: () => restoreBackup(b) }, 'Restore')));
+  }
+}
+
+async function restoreBackup(b) {
+  const ok = await confirmModal('Restore this backup?',
+    `Restore the backup from ${b.created}${b.label ? ` (${b.label})` : ''}? The current save file is backed up first.`
+    + (S.st?.dirty ? ' Your unsaved changes in the editor will be lost.' : ''),
+    { confirmLabel: 'Restore', danger: true });
+  if (!ok) return;
+  $('backups-menu').open = false;
+  const res = await api('restore_backup', b.id);
+  if (!res || res.ok === false) { toast('The backup could not be restored.'); return; }
+  toast(`Restored ${res.restored_from}. Previous file kept at ${res.safety_backup}`, 'ok', 14000);
+  await openSave(S.save.path);
+}
+
+async function discardAll() {
+  const n = pendingCount();
+  const ok = await confirmModal('Discard all changes?',
+    `Discard ${n} unsaved change${n === 1 ? '' : 's'}? The save file was not touched, so nothing on disk changes.`,
+    { confirmLabel: 'Discard all', danger: true });
+  if (ok) await mutate((rev) => api('discard_all', rev));
+}
+
+const inField = (t) => !!t && (t.isContentEditable || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA'
+  || (t.tagName === 'INPUT' && t.type !== 'checkbox' && t.type !== 'button'));
 
 // ---------------------------------------------------------------- calibration nudge
 const pct = (p) => ({ label: `${p > 0 ? '+' : '−'}${Math.abs(p)}%`, aria: `${p > 0 ? '+' : ''}${p}%`,
@@ -439,7 +929,7 @@ const saveCalibration = guard(async () => {
 // ---------------------------------------------------------------- wiring
 async function init() {
   initMap();
-  $('open-form').addEventListener('submit', (e) => { e.preventDefault(); guard(openSave)($('save-path').value.trim()); });
+  $('open-form').addEventListener('submit', (e) => { e.preventDefault(); guard(requestOpen)($('save-path').value.trim()); });
   $('map-select').addEventListener('change', (e) => guard(loadMap)(e.target.value));
   $('sp-all').addEventListener('click', () => { S.visible = new Set(S.data?.species.map((s) => s.key)); onFilterChanged(); });
   $('sp-none').addEventListener('click', () => { S.visible = new Set(); onFilterChanged(); });
@@ -460,22 +950,54 @@ async function init() {
   $('calib-reset').addEventListener('click', () => { S.cal = structuredClone(S.savedCal); onCalChanged(); });
   $('calib-save').addEventListener('click', saveCalibration);
   $('herd-close').addEventListener('click', closeHerd);
+  $('undo-btn').addEventListener('click', undo);
+  $('redo-btn').addEventListener('click', redo);
+  $('heal-map-btn').addEventListener('click', healMap);
+  $('heal-herd-btn').addEventListener('click', healHerd);
+  $('quick-add').addEventListener('submit', (e) => { e.preventDefault(); quickAdd(); });
+  $('adv-row').addEventListener('click', () => { S.adv.push({ sex: 'F', adult: true, age: '', template: '' }); renderAdv(); renderChrome(); });
+  $('adv-go').addEventListener('click', advancedAdd);
+  $('remove-btn').addEventListener('click', removeSelected);
+  $('move-btn').addEventListener('click', () => (S.moving ? exitMove() : enterMove()));
+  $('move-apply').addEventListener('click', applyMove);
+  $('move-cancel').addEventListener('click', exitMove);
+  $('save-btn').addEventListener('click', guard(openSavePreview));
+  $('discard-btn').addEventListener('click', discardAll);
+  $('changes-btn').addEventListener('click', () => { S.drawer = !S.drawer; renderDrawer(); });
+  $('changes-close').addEventListener('click', () => { S.drawer = false; renderDrawer(); $('changes-btn').focus(); });
+  $('backups-menu').addEventListener('toggle', () => { if ($('backups-menu').open) loadBackups(); });
+  window.addEventListener('beforeunload', (e) => {
+    if (S.st?.dirty) { e.preventDefault(); e.returnValue = ''; }
+  });
   document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape') return;
-    const menu = $('species-menu');
-    if (menu.open) { menu.open = false; $('species-summary').focus(); return; }
-    if (!$('herd-panel').hidden) closeHerd();
+    if (e.key === 'Escape') {
+      if (modalStack.length) { modalStack[modalStack.length - 1].close(false); e.preventDefault(); return; }
+      const menu = $('species-menu');
+      if (menu.open) { menu.open = false; $('species-summary').focus(); return; }
+      const bm = $('backups-menu');
+      if (bm.open) { bm.open = false; $('backups-summary').focus(); return; }
+      if (S.moving) { exitMove(); return; }
+      if (!$('herd-panel').hidden) closeHerd();
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !modalStack.length && !inField(e.target)) {
+      const k = e.key.toLowerCase();
+      if (k === 'z' && !e.shiftKey && !$('undo-btn').disabled) { e.preventDefault(); undo(); }
+      else if ((k === 'y' || (k === 'z' && e.shiftKey)) && !$('redo-btn').disabled) { e.preventDefault(); redo(); }
+    }
   });
   document.addEventListener('click', (e) => {
     const menu = $('species-menu');
     if (menu.open && !menu.contains(e.target)) menu.open = false;
+    const bm = $('backups-menu');
+    if (bm.open && !bm.contains(e.target) && !e.target.closest('.modal-back')) bm.open = false;
   });
 
   if (await pywebviewReady().catch(() => false) && window.pywebview.api.pick_save) {
     $('browse-btn').hidden = false;
     $('browse-btn').addEventListener('click', guard(async () => {
       const p = await api('pick_save');
-      if (p) { $('save-path').value = p; await openSave(p); }
+      if (p) { $('save-path').value = p; await requestOpen(p); }
     }));
   }
   const def = await api('default_save_path').catch((e) => { toast(e.message || String(e)); return null; });
@@ -487,6 +1009,8 @@ async function init() {
 window.__woh2 = {
   herdPoint: (i) => { const m = markers.get(i); if (!m) return null; const p = map.latLngToContainerPoint(m.getLatLng()); return [p.x, p.y]; },
   get map() { return map; },
+  api: (...a) => api(...a),
+  get state() { return S.st; },
 };
 
 init().catch((e) => toast(e.message || String(e)));
