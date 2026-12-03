@@ -187,3 +187,29 @@ button[aria-pressed="true"] { background: #2d5f9a; border-color: #3d7bc4; }
 .fit-row input[type=number] { width: 78px; }
 #topbar { flex-wrap: wrap; row-gap: 4px; }
 #save-path { width: 240px; max-width: 16vw; }
+
+/* ---- M3: population tools dialog ---- */
+.modal.modal-wide { width: 980px; max-width: 96vw; }
+.pop { display: grid; grid-template-columns: 250px 1fr; gap: 16px; min-height: 420px; }
+.pop h3 { margin-top: 4px; }
+.pop-left { display: flex; flex-direction: column; min-height: 0; }
+.pop-sp-head { display: flex; gap: 8px; padding: 0 4px 2px; }
+.pop-species { list-style: none; margin: 0; padding: 0; overflow: auto; max-height: 380px; border-top: 1px solid var(--line); }
+.pop-species label { display: flex; align-items: center; gap: 8px; padding: 3px 4px; border-radius: 4px; cursor: pointer; }
+.pop-species label:hover { background: var(--bg-3); }
+.pop-sp-head .sp-count, .pop-species .sp-count { min-width: 44px; text-align: right; }
+.pop-sp-head .sp-fit, .pop-species .sp-fit { min-width: 40px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+.pop-right { min-width: 0; }
+.pop-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin-bottom: 8px; }
+.pop-tabs button { border-radius: 5px 5px 0 0; border-bottom: 0; background: transparent; padding: 4px 16px; }
+.pop-tabs button[aria-selected="true"] { background: #2d5f9a; border-color: #3d7bc4; }
+.pop-modes { flex-wrap: wrap; row-gap: 4px; }
+.pop-fields input[type=number], .pop-panel input[type=number] { width: 90px; }
+.pop-panel input[aria-invalid="true"] { border-color: var(--danger); }
+.pop-help { min-height: 34px; }
+.pop-panel .fit-row { flex-wrap: wrap; }
+.pop-msg { margin: 6px 0; padding: 6px 10px; background: #4a1f1d; border: 1px solid var(--danger); border-radius: 6px; color: #ffd8d4; }
+.pop-summary { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-bottom: 6px; font-variant-numeric: tabular-nums; }
+.pop-table-wrap { max-height: 240px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
+.pop-preview .cmp th[scope=row] { text-align: left; font-weight: normal; color: var(--text); padding: 3px 8px; border-top: 1px solid #262a2e; }
+.pop-preview .cmp thead th { position: sticky; top: 0; background: var(--bg-2); }
