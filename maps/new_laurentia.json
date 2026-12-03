@@ -1,0 +1,11 @@
+{
+  "map_chunk": "Game_0/World_0/Map01",
+  "display_name": "New Laurentia",
+  "image": "local/maps/new_laurentia.png",
+  "image_size": [1558, 1556],
+  "orientation": "x_right_y_down",
+  "half_extent_cm": 510000,
+  "center_offset_cm": [-17500, -5000],
+  "calibrated_from": "2 stitched 2D in-game screenshots; fit by keeping land animals out of water (2026-12-03)",
+  "accuracy_note": "about +/-100-150 m; fine-tune in the editor"
+}

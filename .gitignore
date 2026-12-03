@@ -9,3 +9,6 @@ dist/
 # real saves never go in git
 *.nrgs
 fixtures/
+
+# personal map images (screenshots)
+local/

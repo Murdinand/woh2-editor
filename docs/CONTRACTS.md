@@ -170,3 +170,65 @@ Acceptance: unit tests for every method on fixtures (Map01 of s2_pre_edit), inva
 `pop.validate()`, a full save round trip (load -> edits -> commit -> to_bytes -> reload -> verify
 == [] and parse again), refusal cases, and a test reproducing the shape of the 2026-12-03 bison
 edit (+5F +1M +2 juveniles to mixed herds, +2M to male groups => 303 -> 523 bison on s2).
+
+---------------------------------------------------------------------------------------------
+# M1 contracts — read-only viewer
+
+Package `src/woh2editor`. Read-only in M1 (no writes to saves). UI = static files in
+`src/woh2editor/web/` (vanilla JS + vendored Leaflet 1.9.4 in `web/vendor/leaflet/`).
+Two transports, same API:
+- desktop: pywebview window loads `web/index.html`; `js_api=EditorApi()` → JS calls
+  `window.pywebview.api.<method>(...args)` (returns a Promise of JSON).
+- dev/browser: `python -m woh2editor --dev` serves `web/` at http://127.0.0.1:8765 and
+  `POST /api/<method>` with JSON body `{"args":[...]}` → JSON `{"ok":true,"result":...}` or
+  `{"ok":false,"error":"message"}`.
+JS must use one helper: `api(method, ...args)` that picks the transport.
+
+## Calibration (`calibration.py`) — M1-A
+`maps/<slug>.json` in the repo (see maps/new_laurentia.json). Image path is relative to the repo
+root / app data dir and may be missing (then the UI shows a grid).
+```python
+@dataclass class MapCalibration: map_chunk, display_name, image, image_size(w,h), orientation,
+    half_extent_cm, center_offset_cm(ox,oy)
+    def world_to_image(self, x, y) -> (px, py)   # x_right_y_down: px=(x-ox+E)/(2E)*w, py=(y-oy+E)/(2E)*h
+    def image_to_world(self, px, py) -> (x, y)
+def load_calibrations(dirs: list[Path]) -> dict[str, MapCalibration]   # key = map_chunk
+```
+User overrides (from the nudge control) saved to `<app data>/calibration/<slug>.json`
+(app data = `%APPDATA%/woh2-editor` on Windows, `~/.woh2-editor` elsewhere; env
+`WOH2_EDITOR_HOME` overrides).
+
+## EditorApi (`api.py`) — M1-A. All methods return plain JSON types; raise → error string.
+```
+default_save_path() -> str | null   # %LOCALAPPDATA%/WOTH2/Saved/SaveGames/Account_*/SaveData.nrgs (newest)
+open_save(path) -> {path, maps:[{chunk, display_name, animals, herds, calibrated}]}   # world chunks with a population
+get_map(chunk) -> {
+  chunk, display_name, image_size:[w,h] | null, has_image: bool,
+  calibration:{half_extent_cm, center_offset_cm:[ox,oy]} | null,
+  species:[{key, name, F, M, juvenile, total, herds}],            # key = scientific e.g. BisonBisonAthabascae
+  herds:[{index, species, name, size, F, M, juvenile, type, x_m, y_m, img:[px,py] | null}] }
+get_map_image(chunk) -> "data:image/png;base64,..." | null
+get_animal_points(chunk) -> [[id, herd_index | -1, px, py], ...]   # optional live-position layer
+get_herd(chunk, index) -> {index, species, name, type, leader, x_m, y_m, z_m,
+   members:[{id, sex, juvenile, flag, age, quality, seed, wounded, min_health, x_m, y_m, z_m, leader}]}
+set_calibration(chunk, half_extent_cm, ox_cm, oy_cm) -> calibration dict (persisted override)
+```
+Units: metres in the API (cm / 100). type = single | bachelor | mixed (as MapEditor.herd_type).
+`name` = common name from `species.py` (`COMMON_NAMES = {"BisonBisonAthabascae": "Woods Bison", ...}`,
+fallback = scientific key split into words).
+Dev server (`devserver.py`): `serve(api, port=8765, open_browser=False)` std-lib http.server, binds
+127.0.0.1 only, serves only files under web/, rejects path traversal.
+
+## Web UI (`web/index.html`, `web/app.js`, `web/style.css`) — M1-B
+- Top bar: Open save (path text box prefilled from default_save_path + Open button; in pywebview
+  also a native file dialog via `api('pick_save')` if present), map selector, species filter
+  (checkbox list with counts, all/none), toggle "live animal positions".
+- Map: Leaflet `L.CRS.Simple`, image overlay sized to image_size (grid fallback using a
+  10 km x 10 km world box), zoom/pan, herd markers = circle markers coloured per species
+  (stable palette), radius by herd size, tooltip "Woods Bison · 19 (12F 5M 2 juv)".
+- Click herd → right side panel: header (name, type, size, leader id, position m), sortable table of
+  members (id, sex, age, juvenile, health, quality, leader star). Wounded rows highlighted.
+- Status bar: save path, animal total, cursor world coords (m) via image_to_world (JS port of the formula).
+- Calibration nudge (small panel): ±E, ±ox, ±oy steps with live redraw and a Save button →
+  set_calibration.
+- No framework, no build step, no external network (Leaflet vendored). Works at 1280x720+.
