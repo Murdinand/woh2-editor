@@ -306,6 +306,17 @@ class EditorApi:
     def preview_grow(self, chunk: str, species: str, mode: str, value, include=None) -> dict:
         return self._need_session().preview_grow(chunk, species, mode, value, include)
 
+    def preview_population(self, chunk: str, op: str, species, params: dict) -> dict:
+        return self._need_session().preview_population(chunk, op, species, params)
+
+    def apply_population(self, chunk: str, rev: int, op: str, species, params: dict) -> dict:
+        return self._result(chunk, self._need_session().apply_population(
+            chunk, rev, op, species, params))
+
+    def get_species_summary(self, chunk: str) -> list:
+        self._need_session()
+        return self._need_session().get_species_summary(chunk)
+
     def undo(self, rev: int) -> dict:
         return self._result(None, self._need_session().undo(rev))
 
