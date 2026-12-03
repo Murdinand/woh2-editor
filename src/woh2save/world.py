@@ -34,7 +34,7 @@ class WorldChunk:
         self.sections: list[Section] = sections if sections is not None else []
 
     @classmethod
-    def parse(cls, data: bytes) -> "WorldChunk":
+    def parse(cls, data: bytes) -> WorldChunk:
         """Parse world chunk bytes; raises SaveFormatError when malformed."""
         if len(data) < 8:
             raise SaveFormatError(f"world chunk too short ({len(data)} bytes) at offset 0")

@@ -3,22 +3,27 @@ from __future__ import annotations
 
 import copy
 import functools
-import re
 import struct
 
-import pytest
-
 import _extract as E
+import pytest
 from conftest import fixture
+
 from woh2save.population import (
-    Animal, AssetTable, HealthEntry, Herd, Population, StateEntry, Transform,
+    Animal,
+    AssetTable,
+    HealthEntry,
+    Herd,
+    Population,
+    StateEntry,
+    Transform,
 )
 
 ONE3 = struct.pack("<3d", 1.0, 1.0, 1.0)
 BISON = "BisonBisonAthabascae"
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def _sections(path) -> dict[str, bytes]:
     return E.population_sections(path.read_bytes())
 
@@ -54,16 +59,16 @@ def test_roundtrip_byte_identical(pops):
 
 
 def test_lengths_and_id_order(pops):
-    for name, raw, pop in _each(pops):
+    for name, _raw, pop in _each(pops):
         assert len(pop.animals) == len(pop.health) == len(pop.state) > 0, name
-        for a, h, s in zip(pop.animals, pop.health, pop.state):
+        for a, h, s in zip(pop.animals, pop.health, pop.state, strict=True):
             assert a.id == h.animal_id == s.animal_id, name
         ids = [a.id for a in pop.animals]
         assert len(set(ids)) == len(ids), name
 
 
 def test_herd_invariants(pops):
-    for name, raw, pop in _each(pops):
+    for name, _raw, pop in _each(pops):
         ids = {a.id for a in pop.animals}
         seen = {}
         for hi, h in enumerate(pop.herds):
@@ -92,7 +97,7 @@ def test_all_groups_accounted_for(pops):
 
 
 def test_animal_records_sane(pops):
-    for name, raw, pop in _each(pops):
+    for _name, _raw, pop in _each(pops):
         n = len(pop.assets.pairs)
         for a in pop.animals:
             assert a.c == 1
@@ -107,7 +112,7 @@ def test_animal_records_sane(pops):
 
 
 def test_health_and_state_shapes(pops):
-    for name, raw, pop in _each(pops):
+    for name, _raw, pop in _each(pops):
         for h in pop.health:
             s = len(h.block)
             assert struct.unpack_from("<I", h.block, 6)[0] == s - 10
@@ -123,7 +128,7 @@ def test_health_and_state_shapes(pops):
 
 
 def test_asset_table(pops):
-    for name, raw, pop in _each(pops):
+    for _name, raw, pop in _each(pops):
         assert pop.assets.pairs
         assert all(p.startswith("/Game/") for p, _ in pop.assets.pairs)
         assert AssetTable(pop.assets.pairs).to_bytes() in raw
@@ -212,13 +217,13 @@ def test_heal():
     assert len(out) == len(raw) - 15 * 18
     again = Population.parse(out)
     assert not any(h.wounded for h in again.health)
-    for i, (a, b) in enumerate(zip(before, again.health)):
+    for i, (a, b) in enumerate(zip(before, again.health, strict=True)):
         if i not in wounded:
             assert a == b
 
 
 def test_healthy_entry_heal_is_identity(pops):
-    for name, raw, pop in _each(pops):
+    for _name, _raw, pop in _each(pops):
         for h in pop.health:
             if not h.wounded:
                 assert h.healed() == h
@@ -250,7 +255,7 @@ def test_members_edit_append_remove_reorder():
     assert again.herds[h.index].leader == old[2]
     assert len(out) == len(raw) + 4 * (len(h.members) - len(old))
     # everything else untouched
-    for k, (x, y) in enumerate(zip(pop.herds, again.herds)):
+    for k, (x, y) in enumerate(zip(pop.herds, again.herds, strict=True)):
         assert x == y, k
     assert again.animals == pop.animals
     # undo -> byte identical
@@ -262,7 +267,9 @@ def test_herd_transform_edit():
     raw, pop = _map01("s2_pre_edit.nrgs")
     h = pop.herds[5]
     loc = h.transform.location
-    h.transform = Transform(h.transform.rotation, (loc[0] + 100.0, loc[1], loc[2]), h.transform.scale)
+    h.transform = Transform(
+        h.transform.rotation, (loc[0] + 100.0, loc[1], loc[2]), h.transform.scale
+    )
     again = Population.parse(pop.to_bytes())
     assert again.herds[5].transform.location[0] == loc[0] + 100.0
     assert len(again.herds) == len(pop.herds)
@@ -317,28 +324,36 @@ def test_to_bytes_validation_errors():
     def fresh():
         return Population.parse(raw)
 
-    p = fresh(); p.animals.append(copy.deepcopy(p.animals[0]))
+    p = fresh()
+    p.animals.append(copy.deepcopy(p.animals[0]))
     with pytest.raises(ValueError):
         p.to_bytes()
-    p = fresh(); p.health.pop()
+    p = fresh()
+    p.health.pop()
     with pytest.raises(ValueError):
         p.to_bytes()
-    p = fresh(); p.state.pop()
+    p = fresh()
+    p.state.pop()
     with pytest.raises(ValueError):
         p.to_bytes()
-    p = fresh(); p.state[0], p.state[1] = p.state[1], p.state[0]
+    p = fresh()
+    p.state[0], p.state[1] = p.state[1], p.state[0]
     with pytest.raises(ValueError):
         p.to_bytes()
-    p = fresh(); p.health[0] = p.health[0].with_id(1)
+    p = fresh()
+    p.health[0] = p.health[0].with_id(1)
     with pytest.raises(ValueError):
         p.to_bytes()
-    p = fresh(); p.herds[0].members.append(123456789)       # unknown id
+    p = fresh()
+    p.herds[0].members.append(123456789)  # unknown id
     with pytest.raises(ValueError):
         p.to_bytes()
-    p = fresh(); p.herds[0].members.append(p.herds[1].members[0])   # id in two herds
+    p = fresh()
+    p.herds[0].members.append(p.herds[1].members[0])  # id in two herds
     with pytest.raises(ValueError):
         p.to_bytes()
-    p = fresh(); p.herds.pop()
+    p = fresh()
+    p.herds.pop()
     with pytest.raises(ValueError):
         p.to_bytes()
     assert fresh().to_bytes() == raw

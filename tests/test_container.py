@@ -6,8 +6,8 @@ import pytest
 
 ooz = pytest.importorskip("ooz")
 
-from woh2save.container import COMPRESSED, RAW, SaveFile, SaveFormatError
-from woh2save.oodle import OodleUnavailable, get_backend, stored_stream
+from woh2save.container import COMPRESSED, RAW, SaveFile, SaveFormatError  # noqa: E402
+from woh2save.oodle import OodleUnavailable, get_backend, stored_stream  # noqa: E402
 
 
 def test_roundtrip_bytes(save_bytes):

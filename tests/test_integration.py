@@ -1,5 +1,4 @@
 """End to end through the real package: container -> world -> population -> back."""
-import pytest
 
 from woh2save.container import SaveFile
 from woh2save.population import Population

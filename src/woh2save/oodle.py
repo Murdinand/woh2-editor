@@ -53,7 +53,9 @@ class _CtypesBackend:
             self._lib = ctypes.CDLL(os.fspath(dll_path))
             fn = self._lib.OodleLZ_Decompress
         except (OSError, AttributeError) as exc:
-            raise OodleUnavailable(f"cannot load OodleLZ_Decompress from {dll_path}: {exc}") from exc
+            raise OodleUnavailable(
+                f"cannot load OodleLZ_Decompress from {dll_path}: {exc}"
+            ) from exc
         c = ctypes
         fn.restype = c.c_int64
         fn.argtypes = [
