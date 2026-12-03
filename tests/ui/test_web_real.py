@@ -49,8 +49,6 @@ def test_real_ui_flow(tmp_path, monkeypatch):
                 lambda m: (
                     m.type == "error"
                     and "favicon" not in m.location.get("url", "")
-                    # backends without the M2 session API answer 404; the UI falls back to read-only
-                    and "get_state" not in m.location.get("url", "")
                     and errors.append(m.text)
                 ),
             )
