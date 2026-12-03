@@ -1,4 +1,5 @@
 """Headless browser test of the web UI against the JSON mocks (skips without playwright)."""
+
 import functools
 import http.server
 import json
