@@ -1,0 +1,459 @@
+// WoH2 Editor web UI (M1-B). Plain ES2020 module, no framework, no network except the local API/mock.
+/* global L */
+
+// ---------------------------------------------------------------- transport
+const MOCK = new URLSearchParams(location.search).has('mock');
+
+async function pywebviewReady() {
+  if (!window.pywebview) return false;
+  if (!window.pywebview.api) {
+    await new Promise((res) => window.addEventListener('pywebviewready', res, { once: true }));
+  }
+  return true;
+}
+
+async function mockCall(method, args) {
+  if (method === 'set_calibration') {
+    return { half_extent_cm: args[1], center_offset_cm: [args[2], args[3]] };
+  }
+  const file = method === 'get_herd' ? `get_herd_${args[1]}` : method;
+  const resp = await fetch(`mock/${file}.json`);
+  if (!resp.ok) {
+    if (method === 'get_map_image') return null; // optional, big, git-ignored
+    throw new Error(`mock/${file}.json missing (${resp.status})`);
+  }
+  return resp.json();
+}
+
+export async function api(method, ...args) {
+  if (window.pywebview) {
+    await pywebviewReady();
+    return window.pywebview.api[method](...args);
+  }
+  if (MOCK) return mockCall(method, args);
+  const resp = await fetch('/api/' + method, { method: 'POST', body: JSON.stringify({ args }) });
+  const body = await resp.json();
+  if (!body.ok) throw new Error(body.error || 'API error');
+  return body.result;
+}
+
+// ---------------------------------------------------------------- helpers
+const $ = (id) => document.getElementById(id);
+
+/** Build DOM safely: text goes through textContent / createTextNode, never innerHTML. */
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === false || v == null) continue;
+    if (k === 'class') el.className = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat()) el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  return el;
+}
+const clear = (el) => { while (el.firstChild) el.removeChild(el.firstChild); };
+
+let toastTimer;
+function toast(msg) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 6000);
+}
+const guard = (fn) => async (...a) => { try { return await fn(...a); } catch (e) { toast(e.message || String(e)); } };
+
+const fmt = (n, d = 0) => Number(n).toLocaleString('en-US', { maximumFractionDigits: d, minimumFractionDigits: d });
+const herdLabel = (hd) => `${hd.name} · ${hd.size} (${hd.F}F ${hd.M}M ${hd.juvenile} juv)`;
+
+// ---------------------------------------------------------------- palette
+// 12 colours chosen to stand out on a green/blue map (with a dark outline); known species are pinned
+// so colours stay stable across saves, unknown keys fall back to a hash.
+const PALETTE = ['#ff3b30', '#ff9500', '#ffd60a', '#ff2d95', '#bf5af2', '#ffffff',
+  '#14161a', '#8b5a2b', '#00e5ff', '#c6ff00', '#ffb4a2', '#9aa0a6'];
+const PINNED = ['BisonBisonAthabascae', 'CervusCanadensis', 'AlcesAlcesAmericana', 'UrsusAmericanus',
+  'OdocoileusVirginianus', 'CanisLupus', 'SusScrofa', 'OvisCanadensis', 'OreamnosAmericanus',
+  'RangiferTarandus', 'CanisLatrans', 'LynxRufus'];
+function speciesColor(key) {
+  const i = PINNED.indexOf(key);
+  if (i >= 0) return PALETTE[i];
+  let hash = 2166136261;
+  for (const ch of key) hash = Math.imul(hash ^ ch.charCodeAt(0), 16777619);
+  return PALETTE[(hash >>> 0) % PALETTE.length];
+}
+
+// ---------------------------------------------------------------- calibration math (port of calibration.py)
+const FALLBACK_SIZE = [1000, 1000];
+const FALLBACK_CAL = { half_extent_cm: 510000, center_offset_cm: [0, 0] };
+
+function worldToImage(cal, size, xm, ym) {
+  const E = cal.half_extent_cm, [ox, oy] = cal.center_offset_cm;
+  return [((xm * 100 - ox + E) / (2 * E)) * size[0], ((ym * 100 - oy + E) / (2 * E)) * size[1]];
+}
+function imageToWorld(cal, size, px, py) {
+  const E = cal.half_extent_cm, [ox, oy] = cal.center_offset_cm;
+  return [((px / size[0]) * 2 * E + ox - E) / 100, ((py / size[1]) * 2 * E + oy - E) / 100];
+}
+
+// ---------------------------------------------------------------- state
+const S = {
+  save: null,          // open_save result
+  data: null,          // get_map result
+  size: FALLBACK_SIZE, // image px size actually used
+  cal: null,           // current (possibly nudged) calibration
+  savedCal: null,      // last persisted calibration
+  serverCal: null,     // calibration the server used for points[] px values
+  visible: new Set(),  // species keys shown
+  points: null,
+  selected: null,      // herd index
+  sort: { key: 'id', dir: 1 },
+  herd: null,
+};
+let map, imageLayer, gridLayer, herdLayer, pointLayer, markers = new Map();
+const pointRenderer = () => L.canvas({ padding: 0.3 });
+
+// Leaflet CRS.Simple: lat = size_y - py, lng = px
+const toLatLng = (px, py) => [S.size[1] - py, px];
+const herdLatLng = (hd) => toLatLng(...worldToImage(S.cal, S.size, hd.x_m, hd.y_m));
+
+// ---------------------------------------------------------------- map
+function initMap() {
+  map = L.map('map', { crs: L.CRS.Simple, zoomSnap: 0.25, zoomDelta: 0.5, attributionControl: false,
+    minZoom: -4, maxZoom: 3 });
+  herdLayer = L.layerGroup().addTo(map);
+  pointLayer = L.layerGroup();
+  map.on('mousemove', (e) => {
+    if (!S.cal) return;
+    const [x, y] = imageToWorld(S.cal, S.size, e.latlng.lng, S.size[1] - e.latlng.lat);
+    $('st-cursor').textContent = `x ${fmt(x)} m, y ${fmt(y)} m`;
+  });
+  map.on('mouseout', () => { $('st-cursor').textContent = 'x — m, y — m'; });
+  map.setView([500, 500], 0);
+}
+
+async function setupBackdrop() {
+  if (imageLayer) { map.removeLayer(imageLayer); imageLayer = null; }
+  const d = S.data;
+  let img = null;
+  if (d.has_image) img = await api('get_map_image', d.chunk).catch(() => null);
+  S.size = img && d.image_size ? d.image_size : FALLBACK_SIZE;
+  if (img && d.image_size) {
+    imageLayer = L.imageOverlay(img, [[0, 0], [S.size[1], S.size[0]]]).addTo(map);
+    imageLayer.bringToBack();
+  }
+  $('map').style.background = img ? '#0f1113' : '#14181c';
+  const bounds = [[0, 0], [S.size[1], S.size[0]]];
+  map.setMaxBounds(L.latLngBounds(bounds).pad(0.3));
+  map.invalidateSize();
+  map.fitBounds(bounds, { animate: false });
+  map.setMinZoom(map.getZoom() - 1);
+}
+
+/** 1 km grid (world coords), shown only when there is no image; also a 10 km frame. */
+function drawGrid() {
+  if (gridLayer) { map.removeLayer(gridLayer); gridLayer = null; }
+  if (imageLayer) return;
+  gridLayer = L.layerGroup().addTo(map);
+  const style = (major) => ({ color: major ? '#4a535c' : '#2a3036', weight: major ? 1.5 : 1, interactive: false });
+  const ll = (x, y) => herdLatLng({ x_m: x, y_m: y });
+  for (let v = -5000; v <= 5000; v += 1000) {
+    const major = v % 5000 === 0;
+    L.polyline([ll(v, -5000), ll(v, 5000)], style(major)).addTo(gridLayer);
+    L.polyline([ll(-5000, v), ll(5000, v)], style(major)).addTo(gridLayer);
+  }
+  for (let v = -4000; v <= 4000; v += 2000) {
+    for (const [x, y, txt, anchor] of [[v, -5000, `${v / 1000} km`, [0, -2]], [-5000, v, `${v / 1000} km`, [-2, 0]]]) {
+      const lbl = h('span', { class: 'grid-label' }, txt);
+      L.marker(ll(x, y), { interactive: false, icon: L.divIcon({ className: '', html: lbl, iconSize: [0, 0], iconAnchor: anchor }) })
+        .addTo(gridLayer);
+    }
+  }
+}
+
+function drawHerds() {
+  herdLayer.clearLayers();
+  markers = new Map();
+  if (!S.data) return;
+  const herds = S.data.herds.filter((hd) => S.visible.has(hd.species)).sort((a, b) => b.size - a.size);
+  for (const hd of herds) {
+    const m = L.circleMarker(herdLatLng(hd), {
+      radius: 5 + Math.sqrt(hd.size) * 1.7, color: '#0b0c0e', weight: 1.5, fillColor: speciesColor(hd.species),
+      fillOpacity: 0.92, className: 'herd-marker' + (hd.index === S.selected ? ' selected' : ''),
+    });
+    m.bindTooltip(h('span', {}, herdLabel(hd)), { direction: 'top', offset: [0, -6] });
+    m.on('click', () => selectHerd(hd.index));
+    m.addTo(herdLayer);
+    const el = m.getElement();
+    if (el) {
+      el.setAttribute('tabindex', '0');
+      el.setAttribute('role', 'button');
+      el.setAttribute('aria-label', herdLabel(hd));
+      el.dataset.herd = hd.index;
+      el.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); selectHerd(hd.index); }
+      });
+    }
+    markers.set(hd.index, m);
+  }
+}
+
+function drawPoints() {
+  pointLayer.clearLayers();
+  if (!$('live-toggle').checked || !S.points) return;
+  const speciesOf = new Map(S.data.herds.map((hd) => [hd.index, hd.species]));
+  const renderer = pointRenderer();
+  for (const [, hi, px, py] of S.points) {
+    if (hi >= 0 && !S.visible.has(speciesOf.get(hi))) continue;
+    // points[] px were computed with the server's calibration; re-project through world coords
+    const [xm, ym] = imageToWorld(S.serverCal, S.size, px, py);
+    L.circleMarker(herdLatLng({ x_m: xm, y_m: ym }), { renderer, radius: 2.2, weight: 0, fillOpacity: 0.85,
+      fillColor: hi >= 0 ? '#ffffff' : '#c9ced3', interactive: false }).addTo(pointLayer);
+  }
+}
+
+function redraw() { drawGrid(); drawHerds(); drawPoints(); }
+
+// ---------------------------------------------------------------- species filter
+function buildSpeciesMenu() {
+  const ul = $('species-list');
+  clear(ul);
+  for (const sp of S.data.species) {
+    const cb = h('input', { type: 'checkbox', 'data-key': sp.key });
+    cb.checked = S.visible.has(sp.key);
+    cb.addEventListener('change', () => {
+      cb.checked ? S.visible.add(sp.key) : S.visible.delete(sp.key);
+      onFilterChanged();
+    });
+    ul.append(h('li', {}, h('label', {}, cb,
+      h('span', { class: 'swatch', style: `background:${speciesColor(sp.key)}` }),
+      h('span', { class: 'sp-name' }, sp.name),
+      h('span', { class: 'sp-count', title: `${sp.herds} herds` }, fmt(sp.total)))));
+  }
+  updateSpeciesSummary();
+}
+function updateSpeciesSummary() {
+  const n = S.data ? S.data.species.length : 0;
+  $('species-summary').textContent = S.data ? `Species (${S.visible.size}/${n})` : 'Species';
+}
+function onFilterChanged() {
+  for (const cb of $('species-list').querySelectorAll('input')) cb.checked = S.visible.has(cb.dataset.key);
+  updateSpeciesSummary();
+  if (S.herd && !S.visible.has(S.herd.species)) closeHerd();
+  redraw();
+}
+
+// ---------------------------------------------------------------- save / map loading
+async function openSave(path) {
+  const res = await api('open_save', path);
+  S.save = res;
+  const sel = $('map-select');
+  clear(sel);
+  for (const m of res.maps) {
+    sel.append(h('option', { value: m.chunk }, `${m.display_name} (${fmt(m.animals)} animals, ${m.herds} herds${m.calibrated ? '' : ', uncalibrated'})`));
+  }
+  sel.disabled = res.maps.length === 0;
+  $('st-path').textContent = res.path;
+  $('st-path').title = res.path;
+  if (!res.maps.length) { toast('No populated world maps found in this save.'); return; }
+  await loadMap(res.maps[0].chunk);
+}
+
+async function loadMap(chunk) {
+  closeHerd();
+  const data = await api('get_map', chunk);
+  S.data = data;
+  S.points = null;
+  $('live-toggle').checked = false;
+  if (map.hasLayer(pointLayer)) map.removeLayer(pointLayer);
+  S.visible = new Set(data.species.map((s) => s.key));
+  S.cal = data.calibration ? structuredClone(data.calibration) : structuredClone(FALLBACK_CAL);
+  S.savedCal = structuredClone(S.cal);
+  S.serverCal = structuredClone(S.cal);
+  await setupBackdrop();
+  $('empty-msg').hidden = true;
+  $('calib-btn').disabled = false;
+  $('st-animals').textContent = `${fmt(data.species.reduce((a, s) => a + s.total, 0))} animals · ${data.herds.length} herds`
+    + (data.has_image ? '' : ' · no map image (grid)');
+  buildSpeciesMenu();
+  buildCalibRows();
+  redraw();
+}
+
+// ---------------------------------------------------------------- herd panel
+const COLUMNS = [
+  ['id', 'ID'], ['sex', 'Sex'], ['age', 'Age'], ['juvenile', 'Juv'], ['min_health', 'Health'], ['quality', 'Quality'],
+  ['leader', 'Lead'],
+];
+
+function setSelected(idx) {
+  if (S.selected != null && markers.has(S.selected)) markers.get(S.selected).getElement()?.classList.remove('selected');
+  S.selected = idx;
+  if (idx != null && markers.has(idx)) markers.get(idx).getElement()?.classList.add('selected');
+}
+
+async function selectHerd(index) {
+  setSelected(index);
+  const panel = $('herd-panel');
+  const wasHidden = panel.hidden;
+  panel.hidden = false;
+  if (wasHidden) map.invalidateSize();
+  const hd = S.data.herds.find((x) => x.index === index);
+  $('herd-title').textContent = hd ? herdLabel(hd) : `Herd ${index}`;
+  $('herd-sub').textContent = 'Loading…';
+  clear($('herd-body'));
+  try {
+    const d = await api('get_herd', S.data.chunk, index);
+    if (S.selected !== index) return; // user clicked elsewhere meanwhile
+    S.herd = d;
+    renderHerd();
+  } catch (e) {
+    $('herd-sub').textContent = 'Failed to load herd.';
+    toast(e.message || String(e));
+  }
+}
+
+function renderHerd() {
+  const d = S.herd;
+  const hd = S.data.herds.find((x) => x.index === d.index) || {};
+  $('herd-title').textContent = d.name;
+  $('herd-sub').textContent = `${d.type} herd · #${d.index}`;
+  const facts = $('herd-facts');
+  clear(facts);
+  const row = (k, v) => facts.append(h('dt', {}, k), h('dd', {}, v));
+  row('Size', `${d.members.length}` + (hd.size != null ? ` (${hd.F}F ${hd.M}M ${hd.juvenile} juv)` : ''));
+  row('Type', d.type);
+  row('Leader ID', d.leader);
+  row('Position', `x ${fmt(d.x_m, 1)} m, y ${fmt(d.y_m, 1)} m, z ${fmt(d.z_m, 1)} m`);
+  const head = $('herd-head');
+  clear(head);
+  for (const [key, label] of COLUMNS) {
+    const th = h('th', { scope: 'col', 'aria-sort': S.sort.key === key ? (S.sort.dir > 0 ? 'ascending' : 'descending') : 'none' },
+      h('button', { type: 'button', onclick: () => {
+        S.sort = { key, dir: S.sort.key === key ? -S.sort.dir : 1 };
+        renderHerd();
+        $('herd-head').querySelector(`th:nth-child(${COLUMNS.findIndex((c) => c[0] === key) + 1}) button`)?.focus();
+      } }, label));
+    head.append(th);
+  }
+  const val = (m, k) => (k === 'sex' ? m.sex : m[k]);
+  const rows = [...d.members].sort((a, b) => {
+    const x = val(a, S.sort.key), y = val(b, S.sort.key);
+    return (x < y ? -1 : x > y ? 1 : 0) * S.sort.dir;
+  });
+  const body = $('herd-body');
+  clear(body);
+  for (const m of rows) {
+    body.append(h('tr', { class: m.wounded ? 'wounded' : '', title: m.wounded ? 'Wounded' : '' },
+      h('td', {}, m.id), h('td', {}, m.sex), h('td', {}, fmt(m.age, 1)), h('td', {}, m.juvenile ? 'yes' : ''),
+      h('td', {}, `${fmt(m.min_health * 100)}%`), h('td', {}, fmt(m.quality, 2)),
+      h('td', { class: 'star', 'aria-label': m.leader ? 'leader' : '' }, m.leader ? '★' : '')));
+  }
+}
+
+function closeHerd() {
+  const wasOpen = !$('herd-panel').hidden;
+  const idx = S.selected;
+  setSelected(null);
+  S.herd = null;
+  $('herd-panel').hidden = true;
+  if (wasOpen && map) {
+    map.invalidateSize();
+    const el = markers.get(idx)?.getElement();
+    if (el) el.focus({ preventScroll: true });
+  }
+}
+
+// ---------------------------------------------------------------- calibration nudge
+const CAL_FIELDS = [
+  { id: 'E', label: 'Extent ±E', get: (c) => c.half_extent_cm, set: (c, v) => { c.half_extent_cm = v; }, steps: [-500, -50, 50, 500] },
+  { id: 'ox', label: 'Offset x', get: (c) => c.center_offset_cm[0], set: (c, v) => { c.center_offset_cm[0] = v; }, steps: [-100, -10, 10, 100] },
+  { id: 'oy', label: 'Offset y', get: (c) => c.center_offset_cm[1], set: (c, v) => { c.center_offset_cm[1] = v; }, steps: [-100, -10, 10, 100] },
+];
+// steps are in metres (values are cm in the API)
+
+function buildCalibRows() {
+  const box = $('calib-rows');
+  clear(box);
+  for (const f of CAL_FIELDS) {
+    const val = h('span', { class: 'val', id: `cal-${f.id}` });
+    const btns = h('span', { class: 'btns' }, f.steps.map((s) => h('button', {
+      type: 'button', 'aria-label': `${f.label} ${s > 0 ? '+' : ''}${s} m`,
+      onclick: () => { f.set(S.cal, f.get(S.cal) + s * 100); onCalChanged(); },
+    }, `${s > 0 ? '+' : '−'}${Math.abs(s)}`)));
+    box.append(h('div', { class: 'calib-row' }, h('span', {}, f.label), val, btns));
+  }
+  refreshCalibValues();
+}
+function refreshCalibValues() {
+  if (!S.cal) return;
+  for (const f of CAL_FIELDS) $(`cal-${f.id}`).textContent = `${fmt(f.get(S.cal) / 100, 1)} m`;
+  const dirty = JSON.stringify(S.cal) !== JSON.stringify(S.savedCal);
+  $('calib-save').disabled = !dirty;
+  $('calib-reset').disabled = !dirty;
+  $('calib-note').textContent = dirty ? 'Unsaved changes (button steps in metres).' : 'Nudge until herds sit on the right terrain.';
+}
+function onCalChanged() { refreshCalibValues(); redraw(); }
+
+function toggleCalib(show) {
+  const panel = $('calib-panel');
+  panel.hidden = !(show ?? panel.hidden);
+  $('calib-btn').setAttribute('aria-expanded', String(!panel.hidden));
+}
+
+const saveCalibration = guard(async () => {
+  const [ox, oy] = S.cal.center_offset_cm;
+  const res = await api('set_calibration', S.data.chunk, S.cal.half_extent_cm, ox, oy);
+  S.cal = structuredClone(res);
+  S.savedCal = structuredClone(res);
+  refreshCalibValues();
+  redraw();
+});
+
+// ---------------------------------------------------------------- wiring
+async function init() {
+  initMap();
+  $('open-form').addEventListener('submit', (e) => { e.preventDefault(); guard(openSave)($('save-path').value.trim()); });
+  $('map-select').addEventListener('change', (e) => guard(loadMap)(e.target.value));
+  $('sp-all').addEventListener('click', () => { S.visible = new Set(S.data?.species.map((s) => s.key)); onFilterChanged(); });
+  $('sp-none').addEventListener('click', () => { S.visible = new Set(); onFilterChanged(); });
+  $('live-toggle').addEventListener('change', guard(async (e) => {
+    if (e.target.checked) {
+      if (!S.points) {
+        S.points = await api('get_animal_points', S.data.chunk);
+        S.serverCal = structuredClone(S.savedCal);
+      }
+      pointLayer.addTo(map);
+    } else {
+      map.removeLayer(pointLayer);
+    }
+    drawPoints();
+  }));
+  $('calib-btn').addEventListener('click', () => toggleCalib());
+  $('calib-reset').addEventListener('click', () => { S.cal = structuredClone(S.savedCal); onCalChanged(); });
+  $('calib-save').addEventListener('click', saveCalibration);
+  $('herd-close').addEventListener('click', closeHerd);
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    const menu = $('species-menu');
+    if (menu.open) { menu.open = false; $('species-summary').focus(); return; }
+    if (!$('herd-panel').hidden) closeHerd();
+  });
+  document.addEventListener('click', (e) => {
+    const menu = $('species-menu');
+    if (menu.open && !menu.contains(e.target)) menu.open = false;
+  });
+
+  if (await pywebviewReady().catch(() => false) && window.pywebview.api.pick_save) {
+    $('browse-btn').hidden = false;
+    $('browse-btn').addEventListener('click', guard(async () => {
+      const p = await api('pick_save');
+      if (p) { $('save-path').value = p; await openSave(p); }
+    }));
+  }
+  const def = await api('default_save_path').catch(() => null);
+  if (def) $('save-path').value = def;
+  if (MOCK && def) await guard(openSave)(def);
+}
+
+init().catch((e) => toast(e.message || String(e)));

@@ -1,0 +1,12 @@
+{
+ "path": "C:/Users/Mock/AppData/Local/WOTH2/Saved/SaveGames/Account_0/SaveData.nrgs",
+ "maps": [
+  {
+   "chunk": "Game_0/World_0/Map01",
+   "display_name": "New Laurentia",
+   "animals": 183,
+   "herds": 25,
+   "calibrated": true
+  }
+ ]
+}

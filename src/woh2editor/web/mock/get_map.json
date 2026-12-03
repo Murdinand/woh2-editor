@@ -1,0 +1,474 @@
+{
+ "chunk": "Game_0/World_0/Map01",
+ "display_name": "New Laurentia",
+ "image_size": [
+  1558,
+  1556
+ ],
+ "has_image": true,
+ "calibration": {
+  "half_extent_cm": 510000,
+  "center_offset_cm": [
+   -17500,
+   -5000
+  ]
+ },
+ "species": [
+  {
+   "key": "BisonBisonAthabascae",
+   "name": "Woods Bison",
+   "F": 51,
+   "M": 19,
+   "juvenile": 8,
+   "total": 78,
+   "herds": 5
+  },
+  {
+   "key": "CervusCanadensis",
+   "name": "Elk",
+   "F": 31,
+   "M": 12,
+   "juvenile": 6,
+   "total": 49,
+   "herds": 5
+  },
+  {
+   "key": "AlcesAlcesAmericana",
+   "name": "Moose",
+   "F": 3,
+   "M": 4,
+   "juvenile": 0,
+   "total": 7,
+   "herds": 4
+  },
+  {
+   "key": "UrsusAmericanus",
+   "name": "Black Bear",
+   "F": 5,
+   "M": 0,
+   "juvenile": 0,
+   "total": 5,
+   "herds": 4
+  },
+  {
+   "key": "OdocoileusVirginianus",
+   "name": "White-tailed Deer",
+   "F": 20,
+   "M": 6,
+   "juvenile": 3,
+   "total": 29,
+   "herds": 4
+  },
+  {
+   "key": "CanisLupus",
+   "name": "Gray Wolf",
+   "F": 13,
+   "M": 1,
+   "juvenile": 1,
+   "total": 15,
+   "herds": 3
+  }
+ ],
+ "herds": [
+  {
+   "index": 0,
+   "species": "BisonBisonAthabascae",
+   "name": "Woods Bison",
+   "size": 19,
+   "F": 12,
+   "M": 5,
+   "juvenile": 2,
+   "type": "mixed",
+   "x_m": 2934.1,
+   "y_m": -1457.0,
+   "img": [
+    1253.9,
+    563.4
+   ]
+  },
+  {
+   "index": 1,
+   "species": "BisonBisonAthabascae",
+   "name": "Woods Bison",
+   "size": 21,
+   "F": 12,
+   "M": 7,
+   "juvenile": 2,
+   "type": "mixed",
+   "x_m": 670.6,
+   "y_m": -4611.0,
+   "img": [
+    908.2,
+    82.2
+   ]
+  },
+  {
+   "index": 2,
+   "species": "BisonBisonAthabascae",
+   "name": "Woods Bison",
+   "size": 8,
+   "F": 6,
+   "M": 1,
+   "juvenile": 1,
+   "type": "mixed",
+   "x_m": 2300.7,
+   "y_m": -2216.2,
+   "img": [
+    1157.2,
+    447.5
+   ]
+  },
+  {
+   "index": 3,
+   "species": "BisonBisonAthabascae",
+   "name": "Woods Bison",
+   "size": 22,
+   "F": 14,
+   "M": 5,
+   "juvenile": 3,
+   "type": "mixed",
+   "x_m": 1584.7,
+   "y_m": -3773.4,
+   "img": [
+    1047.8,
+    210.0
+   ]
+  },
+  {
+   "index": 4,
+   "species": "BisonBisonAthabascae",
+   "name": "Woods Bison",
+   "size": 8,
+   "F": 7,
+   "M": 1,
+   "juvenile": 0,
+   "type": "mixed",
+   "x_m": 2837.4,
+   "y_m": -780.2,
+   "img": [
+    1239.1,
+    666.6
+   ]
+  },
+  {
+   "index": 5,
+   "species": "CervusCanadensis",
+   "name": "Elk",
+   "size": 14,
+   "F": 12,
+   "M": 0,
+   "juvenile": 2,
+   "type": "mixed",
+   "x_m": -3825.8,
+   "y_m": 1834.1,
+   "img": [
+    221.4,
+    1065.4
+   ]
+  },
+  {
+   "index": 6,
+   "species": "CervusCanadensis",
+   "name": "Elk",
+   "size": 5,
+   "F": 5,
+   "M": 0,
+   "juvenile": 0,
+   "type": "mixed",
+   "x_m": 4.2,
+   "y_m": 4094.8,
+   "img": [
+    806.4,
+    1410.3
+   ]
+  },
+  {
+   "index": 7,
+   "species": "CervusCanadensis",
+   "name": "Elk",
+   "size": 13,
+   "F": 6,
+   "M": 5,
+   "juvenile": 2,
+   "type": "mixed",
+   "x_m": -1681.0,
+   "y_m": 3301.4,
+   "img": [
+    549.0,
+    1289.3
+   ]
+  },
+  {
+   "index": 8,
+   "species": "CervusCanadensis",
+   "name": "Elk",
+   "size": 5,
+   "F": 3,
+   "M": 2,
+   "juvenile": 0,
+   "type": "mixed",
+   "x_m": -1163.2,
+   "y_m": 4471.8,
+   "img": [
+    628.1,
+    1467.8
+   ]
+  },
+  {
+   "index": 9,
+   "species": "CervusCanadensis",
+   "name": "Elk",
+   "size": 12,
+   "F": 5,
+   "M": 5,
+   "juvenile": 2,
+   "type": "mixed",
+   "x_m": -1918.7,
+   "y_m": 4069.0,
+   "img": [
+    512.7,
+    1406.3
+   ]
+  },
+  {
+   "index": 10,
+   "species": "AlcesAlcesAmericana",
+   "name": "Moose",
+   "size": 1,
+   "F": 0,
+   "M": 1,
+   "juvenile": 0,
+   "type": "single",
+   "x_m": 1698.2,
+   "y_m": -3898.7,
+   "img": [
+    1065.1,
+    190.9
+   ]
+  },
+  {
+   "index": 11,
+   "species": "AlcesAlcesAmericana",
+   "name": "Moose",
+   "size": 4,
+   "F": 3,
+   "M": 1,
+   "juvenile": 0,
+   "type": "mixed",
+   "x_m": -1740.7,
+   "y_m": -789.4,
+   "img": [
+    539.8,
+    665.2
+   ]
+  },
+  {
+   "index": 12,
+   "species": "AlcesAlcesAmericana",
+   "name": "Moose",
+   "size": 1,
+   "F": 0,
+   "M": 1,
+   "juvenile": 0,
+   "type": "single",
+   "x_m": 1957.4,
+   "y_m": -5000,
+   "img": [
+    1104.7,
+    22.9
+   ]
+  },
+  {
+   "index": 13,
+   "species": "AlcesAlcesAmericana",
+   "name": "Moose",
+   "size": 1,
+   "F": 0,
+   "M": 1,
+   "juvenile": 0,
+   "type": "single",
+   "x_m": 75.7,
+   "y_m": -3316.2,
+   "img": [
+    817.3,
+    279.7
+   ]
+  },
+  {
+   "index": 14,
+   "species": "UrsusAmericanus",
+   "name": "Black Bear",
+   "size": 1,
+   "F": 1,
+   "M": 0,
+   "juvenile": 0,
+   "type": "single",
+   "x_m": 1742.7,
+   "y_m": 3470.0,
+   "img": [
+    1071.9,
+    1315.0
+   ]
+  },
+  {
+   "index": 15,
+   "species": "UrsusAmericanus",
+   "name": "Black Bear",
+   "size": 2,
+   "F": 2,
+   "M": 0,
+   "juvenile": 0,
+   "type": "mixed",
+   "x_m": -2944.9,
+   "y_m": 37.6,
+   "img": [
+    355.9,
+    791.4
+   ]
+  },
+  {
+   "index": 16,
+   "species": "UrsusAmericanus",
+   "name": "Black Bear",
+   "size": 1,
+   "F": 1,
+   "M": 0,
+   "juvenile": 0,
+   "type": "single",
+   "x_m": -446.4,
+   "y_m": 359.2,
+   "img": [
+    737.5,
+    840.4
+   ]
+  },
+  {
+   "index": 17,
+   "species": "UrsusAmericanus",
+   "name": "Black Bear",
+   "size": 1,
+   "F": 1,
+   "M": 0,
+   "juvenile": 0,
+   "type": "single",
+   "x_m": 3251.2,
+   "y_m": 281.5,
+   "img": [
+    1302.3,
+    828.6
+   ]
+  },
+  {
+   "index": 18,
+   "species": "OdocoileusVirginianus",
+   "name": "White-tailed Deer",
+   "size": 8,
+   "F": 4,
+   "M": 3,
+   "juvenile": 1,
+   "type": "mixed",
+   "x_m": -1216.2,
+   "y_m": -2000.2,
+   "img": [
+    620.0,
+    480.5
+   ]
+  },
+  {
+   "index": 19,
+   "species": "OdocoileusVirginianus",
+   "name": "White-tailed Deer",
+   "size": 6,
+   "F": 3,
+   "M": 2,
+   "juvenile": 1,
+   "type": "mixed",
+   "x_m": 561.0,
+   "y_m": 537.3,
+   "img": [
+    891.4,
+    867.6
+   ]
+  },
+  {
+   "index": 20,
+   "species": "OdocoileusVirginianus",
+   "name": "White-tailed Deer",
+   "size": 7,
+   "F": 7,
+   "M": 0,
+   "juvenile": 0,
+   "type": "mixed",
+   "x_m": 887.9,
+   "y_m": 3731.9,
+   "img": [
+    941.4,
+    1354.9
+   ]
+  },
+  {
+   "index": 21,
+   "species": "OdocoileusVirginianus",
+   "name": "White-tailed Deer",
+   "size": 8,
+   "F": 6,
+   "M": 1,
+   "juvenile": 1,
+   "type": "mixed",
+   "x_m": -280.4,
+   "y_m": -969.4,
+   "img": [
+    762.9,
+    637.7
+   ]
+  },
+  {
+   "index": 22,
+   "species": "CanisLupus",
+   "name": "Gray Wolf",
+   "size": 6,
+   "F": 5,
+   "M": 1,
+   "juvenile": 0,
+   "type": "mixed",
+   "x_m": -2980.9,
+   "y_m": 4959.6,
+   "img": [
+    350.4,
+    1542.2
+   ]
+  },
+  {
+   "index": 23,
+   "species": "CanisLupus",
+   "name": "Gray Wolf",
+   "size": 3,
+   "F": 3,
+   "M": 0,
+   "juvenile": 0,
+   "type": "mixed",
+   "x_m": 808.5,
+   "y_m": 2104.0,
+   "img": [
+    929.2,
+    1106.6
+   ]
+  },
+  {
+   "index": 24,
+   "species": "CanisLupus",
+   "name": "Gray Wolf",
+   "size": 6,
+   "F": 5,
+   "M": 0,
+   "juvenile": 1,
+   "type": "mixed",
+   "x_m": -193.2,
+   "y_m": 5000,
+   "img": [
+    776.2,
+    1548.4
+   ]
+  }
+ ]
+}

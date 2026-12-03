@@ -1,0 +1,42 @@
+{
+ "index": 15,
+ "species": "UrsusAmericanus",
+ "name": "Black Bear",
+ "type": "mixed",
+ "leader": 101500,
+ "x_m": -2944.9,
+ "y_m": 37.6,
+ "z_m": 48.3,
+ "members": [
+  {
+   "id": 101500,
+   "sex": "F",
+   "juvenile": false,
+   "flag": 0,
+   "age": 4.6,
+   "quality": 0.59,
+   "seed": 275414536,
+   "wounded": false,
+   "min_health": 1.0,
+   "x_m": -2945.7,
+   "y_m": 25.2,
+   "z_m": 48.3,
+   "leader": true
+  },
+  {
+   "id": 101501,
+   "sex": "F",
+   "juvenile": false,
+   "flag": 0,
+   "age": 8.7,
+   "quality": 0.42,
+   "seed": 310774535,
+   "wounded": false,
+   "min_health": 1.0,
+   "x_m": -2929.6,
+   "y_m": 32.2,
+   "z_m": 121.4,
+   "leader": false
+  }
+ ]
+}
