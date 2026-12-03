@@ -25,6 +25,21 @@ pip install -e .[dev]
 
 Oodle support for the game DLL needs Windows. Install the optional `pyooz` extra to decompress without the game DLL (a compiled Kraken decoder; also used by the tests): `pip install -e .[oodle]`.
 
+## Run the editor
+
+```bat
+pip install -e .[ui]
+python -m woh2editor
+```
+
+This opens the editor in a window. Use `python -m woh2editor --save <path>` to open a save at start. `--dev` opens the same UI in your browser instead (no pywebview needed):
+
+```bat
+python -m woh2editor --dev
+```
+
+To see what is in a save from the command line, run `woh2 info <save>`. It lists each map with its animal count, herd count and species table. `woh2 verify <save>` checks the file for problems. Both commands only read the save.
+
 ## Running tests
 
 ```bat
