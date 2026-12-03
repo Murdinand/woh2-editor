@@ -1,12 +1,11 @@
-"""EditorApi: read-only JSON API shared by the pywebview and dev-server transports."""
+"""EditorApi: JSON API shared by the pywebview and dev-server transports (view + edit + save)."""
 from __future__ import annotations
 
 import base64
+import importlib
 from pathlib import Path
 
-from woh2save.container import SaveFile
 from woh2save.edits import MapEditor
-from woh2save.world import POPULATION, WorldChunk
 
 from . import paths
 from .calibration import (
@@ -16,6 +15,7 @@ from .calibration import (
     override_dir,
     save_override,
 )
+from .session import EditSession
 from .species import common_name
 
 
@@ -43,11 +43,26 @@ class _MapData:
         self.species = editor.species_counts()
 
 
+def _safety():
+    """The safe-save module, or None when it is not available (imported lazily)."""
+    try:
+        return importlib.import_module("woh2editor.safety")
+    except ImportError:
+        return None
+
+
+def _field(obj, name, default=None):
+    if isinstance(obj, dict):
+        return obj.get(name, default)
+    return getattr(obj, name, default)
+
+
 class EditorApi:
     def __init__(self) -> None:
         self._path: str | None = None
-        self._save: SaveFile | None = None
-        self._maps: dict[str, _MapData] = {}
+        self._session: EditSession | None = None
+        self._stamp = None                      # safety.FileStamp of the file as opened/saved
+        self._maps: dict[str, tuple[int, _MapData]] = {}
         self._cals: dict[str, MapCalibration] | None = None
 
     # ---------------------------------------------------------------- internals
@@ -56,19 +71,18 @@ class EditorApi:
             self._cals = load_calibrations([builtin_maps_dir(), override_dir()])
         return self._cals
 
-    def _need_save(self) -> SaveFile:
-        if self._save is None:
+    def _need_session(self) -> EditSession:
+        if self._session is None:
             raise RuntimeError("no save is open")
-        return self._save
+        return self._session
 
     def _map(self, chunk: str) -> _MapData:
-        md = self._maps.get(chunk)
-        if md is None:
-            save = self._need_save()
-            if chunk not in save.names():
-                raise ValueError(f"unknown map chunk {chunk!r}")
-            md = self._maps[chunk] = _MapData(chunk, MapEditor(save, chunk))
-        return md
+        sess = self._need_session()
+        cached = self._maps.get(chunk)
+        if cached is None or cached[0] != sess.revision:
+            cached = (sess.revision, _MapData(chunk, sess.editor(chunk)))
+            self._maps[chunk] = cached
+        return cached[1]
 
     def _image_file(self, cal: MapCalibration | None) -> Path | None:
         if cal is None or not cal.image:
@@ -88,23 +102,28 @@ class EditorApi:
         return paths.default_save_path()
 
     def open_save(self, path: str) -> dict:
-        path = str(path)
-        save = SaveFile.load(path)
-        maps_data: dict[str, _MapData] = {}
+        return self._open(str(path), 0)
+
+    def _open(self, path: str, rev_start: int) -> dict:
+        safety = _safety()
+        stamp = safety.stamp(path) if safety is not None else None   # before reading the file
+        sess = EditSession(path)
+        sess.revision = rev_start
+        if safety is None:
+            sess.read_only, sess.read_only_reason = True, "safety module unavailable"
+        else:
+            ok, reason = safety.check_editable(sess.save_bytes())
+            if not ok:
+                sess.read_only, sess.read_only_reason = True, str(reason or "unknown save format")
+        self._path, self._session, self._stamp, self._maps = path, sess, stamp, {}
         out = []
-        for name in save.names():
-            if "/World_" not in name:
-                continue
-            world = WorldChunk.parse(save.read(name))
-            if not any(sec.hash == POPULATION for sec in world.sections):
-                continue
-            md = _MapData(name, MapEditor(save, name))
-            maps_data[name] = md
+        for name in sess.chunks:
+            md = self._map(name)
             out.append({"chunk": name, "display_name": self._display(name),
                         "animals": len(md.editor.pop.animals), "herds": len(md.herd_rows),
                         "calibrated": name in self._calibrations()})
-        self._path, self._save, self._maps = path, save, maps_data
-        return {"path": path, "maps": out}
+        return {"path": path, "maps": out, "rev": sess.revision, "read_only": sess.read_only,
+                "read_only_reason": sess.read_only_reason}
 
     def get_map(self, chunk: str) -> dict:
         md = self._map(chunk)
@@ -190,6 +209,150 @@ class EditorApi:
         save_override(new)
         self._calibrations()[chunk] = new
         return {"cm_per_px": new.cm_per_px, "origin_px": list(new.origin_px)}
+
+
+    # ---------------------------------------------------------------- M2: state
+    def _newest_save(self) -> tuple[bool, str | None]:
+        """(is the open file the newest save of its SaveGames tree, newest path).  Files outside
+        a ``SaveGames/Account_*/SaveData.nrgs`` tree count as newest."""
+        if self._path is None:
+            return True, None
+        p = Path(self._path)
+        if p.parent.parent.name != "SaveGames" or not p.parent.name.startswith("Account_"):
+            return True, None
+        try:
+            found = [(q.stat().st_mtime_ns, q) for q in p.parent.parent.glob(
+                "Account_*/SaveData.nrgs") if q.is_file()]
+            if not found:
+                return True, None
+            mtime, newest = max(found, key=lambda t: t[0])
+            mine = p.stat().st_mtime_ns
+            same = newest.resolve() == p.resolve()
+            return (same or mine >= mtime), str(newest)
+        except OSError:
+            return True, None
+
+    def get_state(self) -> dict:
+        sess = self._need_session()
+        newest, newest_path = self._newest_save()
+        return {"path": self._path, "rev": sess.revision, "dirty": sess.dirty,
+                "read_only": sess.read_only, "read_only_reason": sess.read_only_reason,
+                "can_undo": sess.can_undo and not sess.read_only,
+                "can_redo": sess.can_redo and not sess.read_only,
+                "changes": sess.changes(), "is_newest_save": newest,
+                "newest_save_path": newest_path}
+
+    # ---------------------------------------------------------------- M2: edits
+    def _result(self, chunk: str | None, res: dict) -> dict:
+        sess = self._need_session()
+        out: dict = {"rev": sess.revision, "change": res["change"]}
+        chunk = chunk or res["change"].get("chunk")
+        if chunk:
+            out["map"] = self.get_map(chunk)
+            if res.get("herd") is not None:
+                out["herd"] = self.get_herd(chunk, res["herd"])
+        return out
+
+    def heal(self, chunk: str, rev: int, scope: str, target=None) -> dict:
+        return self._result(chunk, self._need_session().heal(chunk, rev, scope, target))
+
+    def add_animals(self, chunk: str, rev: int, herd: int, specs: list) -> dict:
+        return self._result(chunk, self._need_session().add_animals(chunk, rev, herd, specs))
+
+    def quick_add(self, chunk: str, rev: int, herd: int, females: int, males: int,
+                  juveniles: int) -> dict:
+        return self._result(chunk, self._need_session().quick_add(
+            chunk, rev, herd, females, males, juveniles))
+
+    def remove_animals(self, chunk: str, rev: int, ids: list) -> dict:
+        return self._result(chunk, self._need_session().remove_animals(chunk, rev, ids))
+
+    def set_leader(self, chunk: str, rev: int, herd: int, animal_id: int) -> dict:
+        return self._result(chunk, self._need_session().set_leader(
+            chunk, rev, herd, animal_id))
+
+    def move_herd(self, chunk: str, rev: int, herd: int, dx_m: float, dy_m: float,
+                  dz_m: float = 0) -> dict:
+        return self._result(chunk, self._need_session().move_herd(
+            chunk, rev, herd, dx_m, dy_m, dz_m))
+
+    def grow_species(self, chunk: str, rev: int, species: str, mode: str, value,
+                     include=None, mix: str = "herd") -> dict:
+        return self._result(chunk, self._need_session().grow_species(
+            chunk, rev, species, mode, value, include, mix))
+
+    def preview_grow(self, chunk: str, species: str, mode: str, value, include=None) -> dict:
+        return self._need_session().preview_grow(chunk, species, mode, value, include)
+
+    def undo(self, rev: int) -> dict:
+        return self._result(None, self._need_session().undo(rev))
+
+    def redo(self, rev: int) -> dict:
+        return self._result(None, self._need_session().redo(rev))
+
+    def discard_all(self, rev: int) -> dict:
+        sess = self._need_session()
+        res = sess.discard_all(rev)
+        return {"rev": sess.revision, "change": res["change"],
+                "state": self.get_state()}
+
+    # ---------------------------------------------------------------- M2: save / backups
+    def _backups(self, safety):
+        try:
+            return safety.BackupStore(self._path)
+        except TypeError:
+            return safety.BackupStore()
+
+    def save(self, rev: int) -> dict:
+        sess = self._need_session()
+        sess._require_editable()
+        sess._check_rev(rev)
+        safety = _safety()
+        if safety is None:
+            raise ValueError("Saving is unavailable: the safe-save module is missing")
+        if not sess.dirty:
+            raise ValueError("There are no unsaved changes to save")
+        data = sess.save_bytes()
+        res = safety.safe_write(self._path, data, self._stamp, self._backups(safety))
+        new_stamp = _field(res, "stamp") or _field(res, "new_stamp") or safety.stamp(self._path)
+        self._stamp = new_stamp
+        sess.mark_saved(data)
+        backup = _field(res, "backup")
+        return {"ok": True, "path": self._path,
+                "backup": str(backup) if backup is not None else None,
+                "bytes_written": _field(res, "bytes_written", len(data)),
+                "problems": list(_field(res, "problems", None) or [])}
+
+    def list_backups(self) -> list:
+        self._need_session()
+        safety = _safety()
+        if safety is None:
+            return []
+        out = []
+        for b in self._backups(safety).list():
+            created = _field(b, "created")
+            out.append({"id": _field(b, "id"), "path": str(_field(b, "path")),
+                        "created": created if isinstance(created, (str, int, float, type(None)))
+                        else str(created),
+                        "size": _field(b, "size"), "label": _field(b, "label", "")})
+        return out
+
+    def restore_backup(self, id: str) -> dict:
+        sess = self._need_session()
+        safety = _safety()
+        if safety is None:
+            raise ValueError("Restoring is unavailable: the safe-save module is missing")
+        if safety.game_running():
+            raise ValueError("Close Way of the Hunter 2 before restoring a backup")
+        store = self._backups(safety)
+        match = next((b for b in store.list() if str(_field(b, "id")) == str(id)), None)
+        if match is None:
+            raise ValueError(f"No backup with id {id!r}")
+        safety_backup = store.backup(self._path, "before-restore")
+        store.restore(id, self._path)
+        self._open(self._path, sess.revision + 1)       # reload; old revisions go stale
+        return {"ok": True, "restored_from": str(_field(match, "path")),
+                "safety_backup": str(safety_backup)}
 
 
 __all__ = ["EditorApi"]
