@@ -105,3 +105,16 @@ Animal IDs are per map. next_id must always exceed every ID in use.
   change size between saves (Map01 62 pairs, 61 in s5) so never cache indices across saves.
 - Species name comes from the subspecies asset (DA_AnimalSubspecies_X), not the config name.
 - The removed-animals list is not updated by our edits (no problem seen so far).
+
+## 7. Player and fitness (2026-12-03, from saves s4/s5/s6)
+- Player pawn: world-chunk section `0xa1900fef` (version 1, 95 bytes):
+  `u32 1 | u8 1 | u8 1 | u32 0x55 | u8 1 | u32 0x50 | FTransform (10 doubles at offset 15:
+  quat xyzw, location xyz, scale xyz)`. Rotation is yaw-only (standing character):
+  yaw = 2*atan2(qz, qw); yaw 0 = +X (east on our maps), positive = toward +Y (south).
+  Moved between every save: s4 (2999 m, 3906 m), s5 (2930, 2256), s6 (1906, 2955).
+- `0x60be78f0` (98 bytes in s4, 15 bytes = empty in s6): location + rotator (pitch/yaw/roll
+  doubles), 3.5 m from the player in s4. Probably the vehicle; unconfirmed.
+- Animal `quality` (f32 after the id): range 0.10–1.00 (mean 0.54), FIXED per animal (0 of 2715
+  survivors changed between s2 and s6), weakly related to age (r = -0.12). Working name:
+  **fitness** (user observation: fitness is a 0.01–1.00 decimal). Unconfirmed until an in-game
+  analysis value is matched to a save value.

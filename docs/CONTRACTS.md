@@ -311,3 +311,29 @@ reload with SaveFile, verify()==[], every world population parses and validate()
   save / closing with unsaved changes (beforeunload + in-app confirm).
 - After every mutating call, redraw from the returned map; keep the selected herd open by
   re-selecting the herd that contains the previously selected leader id (if any).
+
+---------------------------------------------------------------------------------------------
+# M2.5 contracts — player marker + fitness/age editing
+
+## Core (`woh2save`)
+- `world.PLAYER = 0xA1900FEF`; `world.read_player(world_chunk) -> PlayerPose | None`
+  (`PlayerPose(x, y, z, yaw_deg)` in cm/degrees; None if section missing, empty or header
+  bytes unexpected). Read-only — never write this section.
+- `MapEditor.set_stats(ids, fitness: float | None = None, age: int | None = None)`:
+  fitness 0.01..1.00 (stored in `Animal.quality`), age 0..60 and juveniles max 3; atomic.
+- `MapEditor.set_fitness(herd, value: float | None = None, low: float | None = None,
+  high: float | None = None)`: one value for all members, or uniform random in [low, high].
+## API (`EditorApi`)
+- `get_player(chunk) -> {x_m, y_m, z_m, yaw_deg, img:[px,py] | null} | null`
+- `set_stats(chunk, rev, ids, fitness=None, age=None)` and
+  `set_herd_fitness(chunk, rev, herd, value=None, low=None, high=None)` → usual
+  `{rev, map, herd, change}`; labels "Set fitness 0.95 on 12 Wood Bison", "Age of #2071 → 8".
+- `get_herd` members: add `fitness` (same value as `quality`, keep `quality` for compat) and the
+  herd gets `mean_fitness`. `get_map` herds get `mean_fitness`.
+## UI
+- Player marker: distinct arrow (white with dark outline) pointing along yaw, drawn above herds,
+  tooltip "You · x, y m · facing N/NE/...", toggle "Show me" (default on), button "Centre on me".
+- Herd panel: column "Fitness" (2 decimals) editable in place (click → number input 0.01–1.00,
+  Enter saves, Escape cancels); "Age" editable the same way. Header shows mean fitness.
+- Bulk: "Set fitness…" acts on selected rows (or whole herd if none): value, or random range.
+- Herd tooltip shows mean fitness.
