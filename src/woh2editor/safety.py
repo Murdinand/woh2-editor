@@ -347,7 +347,8 @@ def safe_write(
             current = stamp(p)
         except OSError as exc:
             return refuse(f"The save file can't be read ({exc}).")
-        if current != opened_stamp:
+        # Compare content only: Steam Cloud / AV scanners can touch mtime without changing bytes.
+        if (current.size, current.sha1) != (opened_stamp.size, opened_stamp.sha1):
             return refuse("The game saved since you opened it - reload the save, then redo "
                           "your edits.")
         # 3. backup

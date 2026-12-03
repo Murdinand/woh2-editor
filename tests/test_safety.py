@@ -258,3 +258,21 @@ def test_restore_creates_safety_backup(save, store):
 def test_default_root(monkeypatch, tmp_path):
     monkeypatch.setenv("WOH2_EDITOR_HOME", str(tmp_path))
     assert BackupStore().root == tmp_path / "backups"
+
+
+def test_mtime_only_change_is_not_a_conflict(tmp_path):
+    import os
+    import shutil
+
+    from conftest import fixture
+
+    from woh2editor.safety import BackupStore, safe_write, stamp
+
+    target = tmp_path / "Account_1" / "SaveData.nrgs"
+    target.parent.mkdir()
+    shutil.copy(fixture("s5_after_5days.nrgs"), target)
+    opened = stamp(target)
+    os.utime(target, (opened.mtime_ns / 1e9 + 120, opened.mtime_ns / 1e9 + 120))
+    res = safe_write(target, target.read_bytes(), opened, BackupStore(tmp_path / "bk"),
+                     game_running=lambda: False)
+    assert res.ok, res.problems
