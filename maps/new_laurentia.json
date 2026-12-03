@@ -2,10 +2,12 @@
   "map_chunk": "Game_0/World_0/Map01",
   "display_name": "New Laurentia",
   "image": "local/maps/new_laurentia.png",
-  "image_size": [1558, 1556],
+  "image_size": [2345, 1757],
   "orientation": "x_right_y_down",
-  "half_extent_cm": 510000,
-  "center_offset_cm": [-17500, -5000],
-  "calibrated_from": "2 stitched 2D in-game screenshots; fit by keeping land animals out of water (2026-12-03)",
-  "accuracy_note": "about +/-100-150 m; fine-tune in the editor"
+  "cm_per_px": 577.5,
+  "origin_px": [932, 876],
+  "calibrated_from": "3 stitched screenshots of an online terrain map; fit by keeping land animals out of water, anchored on the long N-S lake; mallards (not used in the fit) land on lake shores (2026-12-03)",
+  "accuracy_note": "about +/-20 m (2-4 px); fine-tune in the editor",
+  "legacy_ingame_image": {"image": "local/maps/new_laurentia_ingame.png", "image_size": [1558, 1556],
+                          "half_extent_cm": 510000, "center_offset_cm": [-17500, -5000]}
 }
