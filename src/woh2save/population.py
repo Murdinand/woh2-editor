@@ -58,7 +58,7 @@ class Transform:
     SIZE = 80
 
     @classmethod
-    def from_bytes(cls, b: bytes, o: int = 0) -> "Transform":
+    def from_bytes(cls, b: bytes, o: int = 0) -> Transform:
         v = struct.unpack_from("<10d", b, o)
         return cls(tuple(v[0:4]), tuple(v[4:7]), tuple(v[7:10]))
 
@@ -83,7 +83,7 @@ class Animal:
         return self.flag == 1
 
     @classmethod
-    def from_bytes(cls, b: bytes, o: int = 0) -> "Animal":
+    def from_bytes(cls, b: bytes, o: int = 0) -> Animal:
         t = Transform.from_bytes(b, o)
         return cls(t, *_ANIMAL_TAIL.unpack_from(b, o + 80))
 
@@ -108,14 +108,14 @@ class HealthEntry:
     def wounded(self) -> bool:
         return any(v < 1.0 for v in self.part_values()) or any(self.tail[4:])
 
-    def healed(self) -> "HealthEntry":
+    def healed(self) -> HealthEntry:
         """Every part value 1.0; tail keeps its first u32, rest zeroed (28 bytes total)."""
         blk = bytearray(self.block)
         for m in list(_iter_parts(self.block)):
             struct.pack_into("<f", blk, m.end(), 1.0)
         return HealthEntry(self.animal_id, bytes(blk), self.tail[:4] + bytes(HEALTHY_TAIL_SIZE - 4))
 
-    def with_id(self, new_id: int) -> "HealthEntry":
+    def with_id(self, new_id: int) -> HealthEntry:
         return HealthEntry(new_id, self.block, self.tail)
 
     def to_bytes(self) -> bytes:
@@ -406,7 +406,7 @@ class Population:
 
     # ---- parsing
     @classmethod
-    def parse(cls, data: bytes) -> "Population":
+    def parse(cls, data: bytes) -> Population:
         b = bytes(data)
         self = cls()
         if len(b) < 8:
@@ -438,7 +438,8 @@ class Population:
             raise ValueError("health count mismatch")
         h0 = a_end + 4
 
-        for h_offs, h_end in _walk_health(b, h0, ids, tbl_off):
+        # h_offs is read after the loop, so it keeps its name (B007 does not see that use).
+        for h_offs, h_end in _walk_health(b, h0, ids, tbl_off):  # noqa: B007
             s0 = h_end + 4
             s_offs = _walk_state(b, s0, ids, tbl_off)
             if s_offs is not None:
@@ -513,9 +514,14 @@ class Population:
         if not (na == nh == ns):
             probs.append(f"array lengths differ: animals={na} health={nh} state={ns}")
         else:
-            for i, (a, h, s) in enumerate(zip(self.animals, self.health, self.state)):
+            for i, (a, h, s) in enumerate(
+                zip(self.animals, self.health, self.state, strict=True)
+            ):
                 if not (a.id == h.animal_id == s.animal_id):
-                    probs.append(f"id order mismatch at {i}: animal {a.id} health {h.animal_id} state {s.animal_id}")
+                    probs.append(
+                        f"id order mismatch at {i}: animal {a.id} "
+                        f"health {h.animal_id} state {s.animal_id}"
+                    )
                     break
         ids = [a.id for a in self.animals]
         idset = set(ids)
@@ -531,8 +537,13 @@ class Population:
                 elif owner.setdefault(m, hi) != hi:
                     probs.append(f"animal {m} is in herds {owner[m]} and {hi}")
         seg_herds = [s for s in self._segments if isinstance(s, Herd)]
-        if len(seg_herds) != len(self.herds) or any(a is not b for a, b in zip(seg_herds, self.herds)):
-            probs.append("herds list was reordered/added/removed; only editing existing herds is supported")
+        if len(seg_herds) != len(self.herds) or any(
+            a is not b for a, b in zip(seg_herds, self.herds, strict=True)
+        ):
+            probs.append(
+                "herds list was reordered/added/removed; "
+                "only editing existing herds is supported"
+            )
         return probs
 
     def to_bytes(self) -> bytes:

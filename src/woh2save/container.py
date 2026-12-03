@@ -58,7 +58,8 @@ def _check_wrapped(raw: bytes, name: str) -> int:
     size = struct.unpack_from("<I", raw, 12)[0]
     if 24 + size != len(raw):
         raise SaveFormatError(
-            f"chunk {name!r}: header size {size} does not match entry length {len(raw)} (chunk offset 12)"
+            f"chunk {name!r}: header size {size} does not match entry length {len(raw)} "
+            "(chunk offset 12)"
         )
     return kind
 
@@ -87,16 +88,23 @@ def _ue_decode(buf: bytes, pos: int, backend: OodleBackend, label: str) -> bytes
         seen += u
         p += 16
     if seen != total_u:
-        raise SaveFormatError(f"{label}: block sizes sum to {seen}, header says {total_u} (offset {pos + 24})")
+        raise SaveFormatError(
+            f"{label}: block sizes sum to {seen}, header says {total_u} (offset {pos + 24})"
+        )
     if sum(c for c, _ in blocks) != total_c:
-        raise SaveFormatError(f"{label}: compressed block sizes disagree with header total {total_c} (offset {pos + 17})")
+        raise SaveFormatError(
+            f"{label}: compressed block sizes disagree with header total {total_c} "
+            f"(offset {pos + 17})"
+        )
     out = []
     for c, u in blocks:
         if p + c > len(buf):
             raise SaveFormatError(f"{label}: block data overruns chunk at offset {p}")
         piece = backend.decompress(buf[p:p + c], u)
         if len(piece) != u:
-            raise SaveFormatError(f"{label}: block at offset {p} decoded to {len(piece)} bytes, expected {u}")
+            raise SaveFormatError(
+                f"{label}: block at offset {p} decoded to {len(piece)} bytes, expected {u}"
+            )
         out.append(piece)
         p += c
     return b"".join(out)
@@ -108,7 +116,7 @@ def _ue_encode(data: bytes) -> bytes:
     head = struct.pack(
         "<IIqBqq", *UE_MAGIC, UE_BLOCK, COMPRESSOR_OODLE, sum(map(len, comp)), len(data)
     )
-    table = b"".join(struct.pack("<qq", len(c), len(x)) for c, x in zip(comp, parts))
+    table = b"".join(struct.pack("<qq", len(c), len(x)) for c, x in zip(comp, parts, strict=True))
     return head + table + b"".join(comp)
 
 
@@ -121,7 +129,9 @@ def _seal(header24: bytes, kind: int, payload: bytes) -> bytes:
 class SaveFile:
     """A loaded SaveData.nrgs."""
 
-    def __init__(self, header: bytes, chunks: list[Chunk], oodle: OodleBackend | None = None) -> None:
+    def __init__(
+        self, header: bytes, chunks: list[Chunk], oodle: OodleBackend | None = None
+    ) -> None:
         self.header = header
         self.chunks = chunks
         self._oodle = oodle
@@ -129,7 +139,7 @@ class SaveFile:
 
     # ---- loading ----
     @classmethod
-    def load(cls, src: str | os.PathLike | bytes, oodle: OodleBackend | None = None) -> "SaveFile":
+    def load(cls, src: str | os.PathLike | bytes, oodle: OodleBackend | None = None) -> SaveFile:
         """Parse a save from a path or from bytes; raises SaveFormatError when malformed."""
         if isinstance(src, (bytes, bytearray, memoryview)):
             d = bytes(src)
@@ -145,15 +155,18 @@ class SaveFile:
         if tag != TABLE_TAG:
             raise SaveFormatError(f"bad table tag 0x{tag:08x} at offset 0x18")
         if 24 + size > len(d):
-            raise SaveFormatError(f"declared body size {size} exceeds file length {len(d)} (offset 0x0c)")
+            raise SaveFormatError(
+                f"declared body size {size} exceeds file length {len(d)} (offset 0x0c)"
+            )
         base = 0x20 + count * 16
         if count == 0 or base > 24 + size:
             raise SaveFormatError(f"invalid chunk count {count} at offset 0x1c")
         ents = [struct.unpack_from("<IIII", d, 0x20 + i * 16) for i in range(count)]
-        for i, (h, _z, sz, off) in enumerate(ents):
+        for i, (_h, _z, sz, off) in enumerate(ents):
             if base + off + sz > 24 + size:
                 raise SaveFormatError(
-                    f"table entry {i} (offset {0x20 + i * 16}) spans {base + off}..{base + off + sz} "
+                    f"table entry {i} (offset {0x20 + i * 16}) spans "
+                    f"{base + off}..{base + off + sz} "
                     f"beyond body end {24 + size}"
                 )
         _, _, st_size, st_off = ents[-1]
@@ -191,7 +204,8 @@ class SaveFile:
         return [c.name for c in self.chunks]
 
     def read(self, name: str) -> bytes:
-        """Payload of a chunk: decompressed (kind 2), raw (kind 1), or entry bytes (string table)."""
+        """Payload of a chunk: decompressed (kind 2), raw (kind 1), or entry bytes
+        (string table)."""
         c = self._find(name)
         if not c.wrapped:
             return c.raw
@@ -199,11 +213,15 @@ class SaveFile:
         if kind == RAW:
             return c.raw[24:]
         if len(c.raw) < 32:
-            raise SaveFormatError(f"chunk {name!r}: compressed payload truncated at chunk offset 24")
+            raise SaveFormatError(
+                f"chunk {name!r}: compressed payload truncated at chunk offset 24"
+            )
         crc, ulen = struct.unpack_from("<II", c.raw, 24)
         data = _ue_decode(c.raw, 32, self._backend(), f"chunk {name!r}")
         if len(data) != ulen:
-            raise SaveFormatError(f"chunk {name!r}: decoded {len(data)} bytes, header says {ulen} (chunk offset 28)")
+            raise SaveFormatError(
+                f"chunk {name!r}: decoded {len(data)} bytes, header says {ulen} (chunk offset 28)"
+            )
         return data
 
     def write(self, name: str, data: bytes) -> None:

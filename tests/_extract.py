@@ -44,11 +44,13 @@ def chunks(d: bytes) -> dict[str, bytes]:
     _, _, es, eo = ents[-1]
     names = d[base + eo:base + eo + es].split(b"\0")[:cnt]
     out = {}
-    for (_, _, sz, off), nm in zip(ents, names):
+    for (_, _, sz, off), nm in zip(ents, names, strict=False):
         o = base + off
         if d[o:o + 4] == b"NRGS":
             kind = _u32(d, o + 8)
-            out[nm.decode()] = _ue_decompress(d, o + 32) if kind == 2 else d[o + 24:o + 24 + _u32(d, o + 12)]
+            out[nm.decode()] = (
+                _ue_decompress(d, o + 32) if kind == 2 else d[o + 24:o + 24 + _u32(d, o + 12)]
+            )
         else:
             out[nm.decode()] = d[o:o + sz]
     return out
