@@ -1,0 +1,72 @@
+{
+ "index": 11,
+ "species": "AlcesAlcesAmericana",
+ "name": "Moose",
+ "type": "mixed",
+ "leader": 101100,
+ "x_m": -1740.7,
+ "y_m": -789.4,
+ "z_m": 173.4,
+ "members": [
+  {
+   "id": 101100,
+   "sex": "F",
+   "juvenile": false,
+   "flag": 1,
+   "age": 8.1,
+   "quality": 0.84,
+   "seed": 1852216812,
+   "wounded": false,
+   "min_health": 1.0,
+   "x_m": -1687.6,
+   "y_m": -785.6,
+   "z_m": 173.4,
+   "leader": true
+  },
+  {
+   "id": 101101,
+   "sex": "F",
+   "juvenile": false,
+   "flag": 0,
+   "age": 7.2,
+   "quality": 0.82,
+   "seed": 1310022268,
+   "wounded": false,
+   "min_health": 1.0,
+   "x_m": -1723.3,
+   "y_m": -769.9,
+   "z_m": 43.0,
+   "leader": false
+  },
+  {
+   "id": 101102,
+   "sex": "F",
+   "juvenile": false,
+   "flag": 0,
+   "age": 9.3,
+   "quality": 1.0,
+   "seed": 1731047475,
+   "wounded": false,
+   "min_health": 1.0,
+   "x_m": -1772.4,
+   "y_m": -773.8,
+   "z_m": 60.5,
+   "leader": false
+  },
+  {
+   "id": 101103,
+   "sex": "M",
+   "juvenile": false,
+   "flag": 0,
+   "age": 4.9,
+   "quality": 0.38,
+   "seed": 609478488,
+   "wounded": false,
+   "min_health": 1.0,
+   "x_m": -1776.5,
+   "y_m": -809.6,
+   "z_m": 213.9,
+   "leader": false
+  }
+ ]
+}

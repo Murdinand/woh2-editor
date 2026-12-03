@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WoH2 Editor</title>
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="topbar">
+  <form id="open-form" class="group" autocomplete="off">
+    <label class="sr-only" for="save-path">Save file path</label>
+    <input id="save-path" type="text" spellcheck="false" placeholder="Path to SaveData.nrgs">
+    <button type="button" id="browse-btn" hidden>Browse</button>
+    <button type="submit" id="open-btn" class="primary">Open</button>
+  </form>
+  <div class="group">
+    <label class="sr-only" for="map-select">Map</label>
+    <select id="map-select" disabled><option>No save open</option></select>
+  </div>
+  <details id="species-menu" class="menu">
+    <summary id="species-summary">Species</summary>
+    <div class="menu-body">
+      <div class="menu-actions">
+        <button type="button" id="sp-all">All</button>
+        <button type="button" id="sp-none">None</button>
+      </div>
+      <ul id="species-list"></ul>
+    </div>
+  </details>
+  <label class="toggle"><input type="checkbox" id="live-toggle"> Live animal positions</label>
+  <span class="spacer"></span>
+  <button type="button" id="calib-btn" aria-expanded="false" aria-controls="calib-panel" disabled>Calibrate</button>
+</header>
+
+<main id="main">
+  <div id="map-wrap">
+    <div id="map" tabindex="-1"></div>
+    <div id="empty-msg">Open a save to see the map.</div>
+
+    <section id="calib-panel" hidden aria-label="Calibration nudge">
+      <h2>Calibration</h2>
+      <div id="calib-rows"></div>
+      <div class="calib-actions">
+        <button type="button" id="calib-reset">Reset</button>
+        <button type="button" id="calib-save" class="primary">Save</button>
+      </div>
+      <p id="calib-note" class="note"></p>
+    </section>
+  </div>
+
+  <aside id="herd-panel" hidden aria-label="Herd details">
+    <header>
+      <div>
+        <h2 id="herd-title"></h2>
+        <p id="herd-sub" class="note"></p>
+      </div>
+      <button type="button" id="herd-close" aria-label="Close herd panel (Esc)" title="Close (Esc)">&times;</button>
+    </header>
+    <dl id="herd-facts"></dl>
+    <div id="herd-table-wrap">
+      <table id="herd-table">
+        <thead><tr id="herd-head"></tr></thead>
+        <tbody id="herd-body"></tbody>
+      </table>
+    </div>
+  </aside>
+</main>
+
+<footer id="statusbar">
+  <span id="st-path" title="">No save</span>
+  <span id="st-animals"></span>
+  <span class="spacer"></span>
+  <span id="st-cursor" aria-live="off">x — m, y — m</span>
+</footer>
+<div id="toast" role="alert" hidden></div>
+
+<script src="vendor/leaflet/leaflet.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

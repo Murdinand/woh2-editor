@@ -1,0 +1,27 @@
+{
+ "index": 12,
+ "species": "AlcesAlcesAmericana",
+ "name": "Moose",
+ "type": "single",
+ "leader": 101200,
+ "x_m": 1957.4,
+ "y_m": -5000,
+ "z_m": 207.2,
+ "members": [
+  {
+   "id": 101200,
+   "sex": "M",
+   "juvenile": false,
+   "flag": 0,
+   "age": 6.6,
+   "quality": 0.31,
+   "seed": 459426434,
+   "wounded": false,
+   "min_health": 1.0,
+   "x_m": 1901.5,
+   "y_m": -4998.5,
+   "z_m": 207.2,
+   "leader": true
+  }
+ ]
+}

@@ -1,0 +1,27 @@
+{
+ "index": 17,
+ "species": "UrsusAmericanus",
+ "name": "Black Bear",
+ "type": "single",
+ "leader": 101700,
+ "x_m": 3251.2,
+ "y_m": 281.5,
+ "z_m": 185.3,
+ "members": [
+  {
+   "id": 101700,
+   "sex": "F",
+   "juvenile": false,
+   "flag": 1,
+   "age": 5.6,
+   "quality": 0.93,
+   "seed": 922159202,
+   "wounded": false,
+   "min_health": 1.0,
+   "x_m": 3248.7,
+   "y_m": 291.7,
+   "z_m": 185.3,
+   "leader": true
+  }
+ ]
+}
