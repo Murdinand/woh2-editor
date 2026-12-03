@@ -234,3 +234,80 @@ Dev server (`devserver.py`): `serve(api, port=8765, open_browser=False)` std-lib
 - Calibration nudge (small panel; amended in M1-D): scale (cm/px) ±0.5% / ±5%, origin x and y ±1 px / ±10 px,
   live redraw and a Save button → set_calibration.
 - No framework, no build step, no external network (Leaflet vendored). Works at 1280x720+.
+
+---------------------------------------------------------------------------------------------
+# M2 contracts — editing + safe save
+
+Principles: nothing touches the save file until `save()`; every edit is one *batch* in a change
+list with undo/redo; every save goes through the safety pipeline; unknown format = read-only.
+
+## State model (M2-A, `src/woh2editor/session.py`, used by EditorApi)
+- `EditSession(save_path)` owns the loaded `SaveFile`, one `MapEditor` per world chunk with a
+  population, a `revision` int (starts 0, +1 after every successful batch / undo / redo), and the
+  change list.
+- After every batch the touched map is canonicalised: `pop.to_bytes()` → `Population.parse(...)`
+  (so herd indices are always those of a fresh parse). Herd `index` values are therefore only
+  valid for the `revision` that produced them. Every mutating API call takes `rev` and raises
+  `StaleRevision` ("map changed, refresh") if it differs.
+- Undo/redo: each batch stores, per touched chunk, the population bytes and next_animal_id before
+  and after. Undo restores "before", redo restores "after". A new batch clears the redo stack.
+- `changes()` → list of `{id, label, chunk, counts:{added, removed, healed, moved}, undone:bool}`
+  newest last. Labels like "+8 Woods Bison to herd #27", "Healed 15 animals", "Moved herd #12 by 120 m".
+- `dirty` = there is at least one applied (not undone) batch since the last save/open.
+
+## EditorApi additions (M2-A). All mutating calls return `{rev, map: <get_map result>, herd?: <get_herd>, change}`.
+```
+get_state() -> {path, rev, dirty, read_only, read_only_reason, can_undo, can_redo,
+                changes:[...], is_newest_save: bool, newest_save_path: str|null}
+heal(chunk, rev, scope, target)     # scope: "map" | "herd" | "animals"; target: null | herd index | [ids]
+add_animals(chunk, rev, herd, specs)   # specs: [{sex, adult, age?, template_id?, x_m?, y_m?, z_m?}]
+quick_add(chunk, rev, herd, females, males, juveniles)   # convenience over add_animals
+remove_animals(chunk, rev, ids)
+set_leader(chunk, rev, herd, animal_id)
+move_herd(chunk, rev, herd, dx_m, dy_m, dz_m=0)
+grow_species(chunk, rev, species, mode, value, include, mix="herd")   # mode: "by_percent"|"by_count"|"to_range" (value=[lo,hi]) – preview in M2, full UI in M3
+preview_grow(chunk, species, mode, value, include) -> {herds:[{index, add:{F,M,juvenile}}], before, after}  # no state change
+undo(rev) / redo(rev) / discard_all(rev)
+save(rev) -> {ok, path, backup, bytes_written, problems:[]}      # M2-B pipeline
+list_backups() -> [{id, path, created, size, label}]
+restore_backup(id) -> {ok, restored_from, safety_backup}          # backs up current file first
+```
+Errors: ValueError message is shown to the user verbatim, so make them human-readable.
+
+## Safe save pipeline (M2-B, `src/woh2editor/safety.py`)
+```python
+def game_running() -> bool            # Windows: tasklist for WOTH2*.exe (also "WOTH2-Win64-Shipping.exe");
+                                      # elsewhere False. Injectable for tests.
+@dataclass class FileStamp: size, mtime_ns, sha1
+def stamp(path) -> FileStamp
+def fingerprint(save: SaveFile) -> dict   # container version, chunk names, per world chunk: section
+                                          # hash/version list, population layout checks
+KNOWN_FINGERPRINTS: set[str]              # digest of the stable parts; fixtures' fingerprint included
+def check_editable(save_bytes) -> (bool, reason)   # round-trip byte-identical + population parse +
+                                                   # fingerprint known -> editable; else read-only
+class BackupStore:  # <app data>/backups/<save account>/<YYYYmmdd-HHMMSS>[_label].nrgs, keep last 20
+    def backup(path, label="") -> Path; def list() ; def restore(id, target) ; def prune(keep=20)
+def safe_write(path, data: bytes, opened_stamp: FileStamp, backups: BackupStore,
+               game_running=game_running) -> SaveResult
+```
+safe_write order: (1) refuse if game running; (2) refuse if file stamp differs from opened_stamp
+("the game saved since you opened it — reload"); (3) backup current file; (4) self-check `data`:
+reload with SaveFile, verify()==[], every world population parses and validate()==[];
+(5) atomic write (tmp + os.replace) ; (6) set mtime to now (Steam Cloud sees local as newest);
+(7) return new stamp. Any failure before (5) writes nothing.
+
+## UI (M2-C)
+- Read-only banner when `read_only`; edit controls disabled.
+- Top bar: Undo / Redo buttons, change counter ("3 changes"), Save button (primary, disabled when
+  not dirty), Backups menu (list + restore with confirm).
+- Herd panel actions: Heal herd; Add animals (quick: +F, +M, +juvenile number inputs; Advanced:
+  table of rows sex/adult/age/template); row checkboxes + "Remove selected"; "Make leader" on a
+  row; Move herd (toggle mode → drag the herd marker → Apply/Cancel, shows distance in m).
+- Map-level: "Heal all on map" button.
+- Change list drawer (bottom-left): items with labels; undone items struck through.
+- Save flow: preview modal listing changes and per-species before/after counts → Confirm →
+  result toast with backup path; errors shown in the modal.
+- Warn on opening a save that is not the newest (`is_newest_save` false) and on opening another
+  save / closing with unsaved changes (beforeunload + in-app confirm).
+- After every mutating call, redraw from the returned map; keep the selected herd open by
+  re-selecting the herd that contains the previously selected leader id (if any).
