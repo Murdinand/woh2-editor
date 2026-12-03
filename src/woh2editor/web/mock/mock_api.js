@@ -7,6 +7,7 @@ const HANDLED = new Set([
   'open_save', 'get_map', 'get_herd', 'get_state', 'heal', 'quick_add', 'add_animals', 'remove_animals',
   'set_leader', 'move_herd', 'undo', 'redo', 'discard_all', 'save', 'list_backups', 'restore_backup',
   'preview_grow', 'grow_species', 'get_player', 'set_stats', 'set_herd_fitness',
+  'get_species_summary', 'preview_population', 'apply_population',
 ]);
 const clone = (o) => structuredClone(o);
 const SAVE_PATH = 'C:/Users/Mock/AppData/Local/WOTH2/Saved/SaveGames/Account_0/SaveData.nrgs';
@@ -156,6 +157,177 @@ export function createMockApi(loadJson, flags = new URLSearchParams()) {
     });
   }
 
+
+  // ---- M3 population tools ---------------------------------------------
+  // Pure planner: works on a deep copy of the herds with an RNG seeded from (rev, request), so a
+  // preview and the following apply produce identical results (like the real editor's RNG copy).
+  function seeded(str) {
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return () => { h += 0x6D2B79F5; let t = h; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  }
+  const POP_TYPES = ['mixed', 'bachelor', 'single'];
+  const clampFit = (v) => Math.min(1, Math.max(0.01, Math.round(v * 100) / 100));
+  function popValidate(op, params) {
+    const p = params || {};
+    const num = (v, lo, hi, what) => { if (typeof v !== 'number' || !Number.isFinite(v) || v < lo || v > hi) throw new Error(`${what} must be between ${lo} and ${hi}.`); };
+    const include = p.include || POP_TYPES;
+    if (!include.length || include.some((t) => !POP_TYPES.includes(t))) throw new Error('Pick at least one herd type (mixed, bachelor, single).');
+    const mode = p.mode;
+    const ops = { grow: ['by_percent', 'by_count', 'to_range'], shrink: ['by_percent', 'by_count', 'to_range'],
+      fitness: ['set', 'add', 'multiply', 'random', 'raise_to_min'] };
+    if (!ops[op]) throw new Error(`Unknown operation "${op}".`);
+    if (!ops[op].includes(mode)) throw new Error(`Unknown ${op} mode "${mode}".`);
+    if (mode === 'by_percent') num(p.value, 1, op === 'grow' ? 500 : 100, 'Percent');
+    else if (mode === 'by_count') { num(p.value, 1, 100000, 'Count'); if (!Number.isInteger(p.value)) throw new Error('Count must be a whole number.'); }
+    else if (mode === 'to_range') {
+      num(p.low, 1, 500, 'The low end'); num(p.high, 1, 500, 'The high end');
+      if (p.low > p.high) throw new Error('The low end must not be above the high end.');
+    } else if (mode === 'random') {
+      num(p.low, 0.01, 1, 'The low end'); num(p.high, 0.01, 1, 'The high end');
+      if (p.low > p.high) throw new Error('The low end must not be above the high end.');
+    } else if (mode === 'add') { num(p.value, -0.99, 0.99, 'Fitness'); if (p.value === 0) throw new Error('Add must not be 0.'); }
+    else if (mode === 'multiply') num(p.value, 0.1, 10, 'Multiply by');
+    else num(p.value, 0.01, 1, 'Fitness');
+    if (op === 'shrink') {
+      const mh = p.min_herd_size ?? 1;
+      if (!Number.isInteger(mh) || mh < 1 || mh > 100) throw new Error('Minimum herd size must be a whole number between 1 and 100.');
+      if (p.pick && !['random', 'oldest', 'lowest_fitness', 'highest_fitness'].includes(p.pick)) throw new Error(`Unknown pick "${p.pick}".`);
+    }
+    return { mode, include };
+  }
+  function speciesKeys(species) {
+    const all = cur.map.species.map((s) => s.key);
+    const list = species === '*' ? all : Array.isArray(species) ? species : [species];
+    if (!list.length) throw new Error('Pick at least one species.');
+    for (const k of list) if (!all.includes(k)) throw new Error(`No ${k} on this map.`);
+    return list;
+  }
+  // spread `total` over weights (largest remainder), each share capped at cap[i]
+  function spread(total, weights, caps) {
+    const out = weights.map(() => 0);
+    let left = total;
+    while (left > 0) {
+      const open = out.map((_, i) => i).filter((i) => out[i] < caps[i]);
+      if (!open.length) break;
+      const wsum = open.reduce((a, i) => a + weights[i], 0);
+      const raw = open.map((i) => ({ i, q: left * weights[i] / wsum }));
+      let given = 0;
+      for (const r of raw) { const n = Math.min(Math.floor(r.q), caps[r.i] - out[r.i]); out[r.i] += n; given += n; r.f = r.q - Math.floor(r.q); }
+      let rest = left - given;
+      for (const r of raw.sort((a, b) => b.f - a.f)) {
+        if (rest <= 0) break;
+        if (out[r.i] < caps[r.i]) { out[r.i] += 1; rest -= 1; given += 1; }
+      }
+      if (given === 0) break;
+      left -= given;
+    }
+    return out;
+  }
+  function simulate(op, species, params, herds, rng, mintId) {
+    const { mode, include } = popValidate(op, params);
+    const keys = new Set(speciesKeys(species));
+    const ri = (a, b) => a + Math.floor(rng() * (b - a + 1));
+    const elig = Object.values(herds).filter((d) => keys.has(d.species) && include.includes(herdType(d.members)));
+    const touched = new Set();
+    let added = 0, removed = 0, changedN = 0;
+    if (op === 'grow' || op === 'shrink') {
+      const sizes = elig.map((d) => d.members.length);
+      const total = sizes.reduce((a, b) => a + b, 0);
+      const floor = op === 'shrink' ? Math.max(1, params.min_herd_size ?? 1) : 0;
+      let delta; // animals to add (grow) / remove (shrink) per eligible herd
+      if (mode === 'to_range') {
+        delta = elig.map((d, i) => {
+          const n = sizes[i];
+          if (op === 'grow') return n < params.low ? ri(params.low, params.high) - n : 0;
+          return n > params.high ? n - Math.max(floor, ri(params.low, params.high)) : 0;
+        });
+      } else {
+        const want = mode === 'by_percent' ? Math.round(total * params.value / 100) : params.value;
+        const caps = sizes.map((n) => (op === 'grow' ? Infinity : Math.max(0, n - floor)));
+        delta = total ? spread(want, sizes, caps.map((c) => (c === Infinity ? 1e9 : c))) : [];
+      }
+      elig.forEach((d, i) => {
+        const n = delta[i] || 0;
+        if (n <= 0) return;
+        touched.add(d.index);
+        if (op === 'grow') {
+          const cats = { F: [], M: [], J: [] };
+          for (const m of d.members) (m.juvenile ? cats.J : m.sex === 'F' ? cats.F : cats.M).push(m);
+          const names = ['F', 'M', 'J'].filter((c) => cats[c].length);
+          const per = spread(n, names.map((c) => cats[c].length), names.map(() => 1e9));
+          names.forEach((c, j) => {
+            for (let k = 0; k < per[j]; k++) {
+              const tpl = cats[c][ri(0, cats[c].length - 1)];
+              const ang = rng() * Math.PI * 2, dist = 2.5 + rng() * 6.5;
+              const fit = clampFit(tpl.fitness + (rng() - 0.5) * 0.16);
+              const a = { ...tpl, id: mintId(), age: c === 'J' ? tpl.age : Math.max(3, tpl.age + ri(-2, 2)), fitness: fit, quality: fit,
+                x_m: Math.round((d.x_m + Math.cos(ang) * dist) * 10) / 10, y_m: Math.round((d.y_m + Math.sin(ang) * dist) * 10) / 10,
+                wounded: false, min_health: 1.0, leader: false, seed: Math.floor(rng() * 2 ** 31) };
+              insertAnimal(d, a);
+              added += 1;
+            }
+          });
+        } else {
+          const pool = d.members.slice(1); // the leader stays
+          const pick = params.pick || 'random';
+          const keyed = pool.map((m) => ({ m, r: rng() }));
+          if (pick === 'oldest') keyed.sort((a, b) => b.m.age - a.m.age || a.r - b.r);
+          else if (pick === 'lowest_fitness') keyed.sort((a, b) => a.m.fitness - b.m.fitness || a.r - b.r);
+          else if (pick === 'highest_fitness') keyed.sort((a, b) => b.m.fitness - a.m.fitness || a.r - b.r);
+          else keyed.sort((a, b) => a.r - b.r);
+          const gone = new Set(keyed.slice(0, n).map((x) => x.m.id));
+          d.members = d.members.filter((m) => !gone.has(m.id));
+          removed += gone.size;
+        }
+      });
+    } else {
+      for (const d of elig) {
+        let any = false;
+        for (const m of d.members) {
+          const old = m.fitness;
+          let v;
+          if (mode === 'set') v = params.value;
+          else if (mode === 'add') v = old + params.value;
+          else if (mode === 'multiply') v = old * params.value;
+          else if (mode === 'random') v = params.low + rng() * (params.high - params.low);
+          else v = old < params.value ? params.value : old;
+          v = clampFit(v);
+          if (Math.abs(v - old) >= 0.005) { m.fitness = v; m.quality = v; changedN += 1; any = true; }
+        }
+        if (any) touched.add(d.index);
+      }
+    }
+    return { touched: touched.size, added, removed, changed: changedN, keys: [...keys], herdsTouched: [...touched] };
+  }
+  const statsOf = (herds, key) => {
+    const ms = Object.values(herds).filter((d) => d.species === key).flatMap((d) => d.members);
+    const juv = ms.filter((m) => m.juvenile).length;
+    const F = ms.filter((m) => !m.juvenile && m.sex === 'F').length;
+    return { F, M: ms.length - juv - F, juvenile: juv, total: ms.length, mean_fitness: ms.length ? ms.reduce((a, m) => a + m.fitness, 0) / ms.length : 0 };
+  };
+  const popSeed = (op, species, params) => seeded(JSON.stringify([rev, op, species, params]));
+  function popLabel(op, params, species, res, popBefore) {
+    const keys = res.keys;
+    const nm = keys.length === 1 ? speciesName(keys[0]) : `${keys.length} species`;
+    if (op === 'grow') return `+${fmt(res.added)} ${nm} across ${fmt(res.touched)} herds`;
+    if (op === 'shrink') {
+      const pre = params.mode === 'by_percent' ? `−${params.value}% ${nm} (−${fmt(res.removed)} across ${fmt(res.touched)} herds)` : `−${fmt(res.removed)} ${nm} across ${fmt(res.touched)} herds`;
+      return pre;
+    }
+    const n = fmt(res.changed);
+    const f2 = (v) => v.toFixed(2);
+    const where = keys.length === 1 ? `${n} ${nm}` : `${nm} (${n} animals)`;
+    switch (params.mode) {
+      case 'set': return `Fitness set to ${f2(params.value)} on ${where}`;
+      case 'add': return `Fitness ${params.value > 0 ? '+' : '−'}${f2(Math.abs(params.value))} on ${where}`;
+      case 'multiply': return `Fitness ×${f2(params.value)} on ${where}`;
+      case 'random': return `Fitness ${f2(params.low)}–${f2(params.high)} on ${where}`;
+      default: return `Fitness ≥ ${f2(params.value)} on ${where}`;
+    }
+  }
+  function fmt(n) { return Number(n).toLocaleString('en-US'); }
+
   // ---- public API --------------------------------------------------------
   const api = {
     async open_save() {
@@ -215,6 +387,33 @@ export function createMockApi(loadJson, flags = new URLSearchParams()) {
       const what = value != null ? value.toFixed(2) : `${low.toFixed(2)}-${high.toFixed(2)}`;
       return commit(`Set fitness ${what} on ${ms.length} ${ms.length === 1 ? d.name : d.name}`, { edited: ms.length }, herd, () => {
         for (const m of ms) { m.fitness = value != null ? value : rnd(low, high); m.quality = m.fitness; }
+      });
+    },
+    async get_species_summary(chunk) {
+      await init(); void chunk;
+      return cur.map.species.map((s) => {
+        const fs = Object.values(cur.herds).filter((d) => d.species === s.key).flatMap((d) => d.members.map((m) => m.fitness));
+        return { key: s.key, name: s.name, F: s.F, M: s.M, juvenile: s.juvenile, total: s.total, herds: s.herds,
+          mean_fitness: fs.reduce((a, b) => a + b, 0) / fs.length, min_fitness: Math.min(...fs), max_fitness: Math.max(...fs) };
+      });
+    },
+    async preview_population(chunk, op, species, params) {
+      await init(); void chunk;
+      const work = clone(cur.herds);
+      let id = 0;
+      const keys = speciesKeys(species);
+      const before = Object.fromEntries(keys.map((k) => [k, statsOf(work, k)]));
+      const res = simulate(op, species, params, work, popSeed(op, species, params), () => --id);
+      return { per_species: keys.map((k) => ({ key: k, name: speciesName(k), before: before[k], after: statsOf(work, k) })),
+        herds_touched: res.touched, animals_added: res.added, animals_removed: res.removed, animals_changed: res.changed };
+    },
+    async apply_population(chunk, r, op, species, params) {
+      await init(); checkRev(r); ro(); void chunk;
+      const probe = simulate(op, species, params, clone(cur.herds), popSeed(op, species, params), () => 0);
+      if (!probe.added && !probe.removed && !probe.changed) throw new Error('Nothing to change with these settings.');
+      const label = popLabel(op, params, species, probe);
+      return commit(label, { added: probe.added, removed: probe.removed, edited: probe.changed }, null, () => {
+        simulate(op, species, params, cur.herds, popSeed(op, species, params), () => nextAnimalId++);
       });
     },
     async get_state() {

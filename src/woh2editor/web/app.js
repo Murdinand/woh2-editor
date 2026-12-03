@@ -862,6 +862,249 @@ async function openFitnessDialog() {
   $('fit-value').select();
 }
 
+// ---------------------------------------------------------------- population tools (M3)
+const POP_INCLUDE = [['mixed', 'Mixed herds'], ['bachelor', 'Bachelor herds'], ['single', 'Single animals']];
+const POP_PICK = [['random', 'Random animals'], ['oldest', 'Oldest first'], ['lowest_fitness', 'Lowest fitness first'], ['highest_fitness', 'Highest fitness first']];
+const pctF = (name, min, max, def) => ({ k: 'value', name, label: name, unit: '%', min, max, step: 1, def });
+const cntF = (name, def) => ({ k: 'value', name, label: name, unit: 'animals', min: 1, max: 100000, step: 1, int: true, def });
+const rngF = (lo, hi) => [{ k: 'low', name: 'The low end', label: 'From', unit: 'animals', min: 1, max: 500, step: 1, int: true, def: lo },
+  { k: 'high', name: 'The high end', label: 'to', unit: 'animals', min: 1, max: 500, step: 1, int: true, def: hi }];
+const fitF = (label, def, extra = {}) => ({ k: 'value', name: 'Fitness', label, min: 0.01, max: 1, step: 0.01, def, ...extra });
+const POP_OPS = {
+  grow: { label: 'Grow', modes: [
+    { v: 'by_percent', label: 'By percent', fields: [pctF('Percent', 1, 500, 20)],
+      help: 'Adds this many percent more animals. The new animals are spread over the herds in proportion to herd size, and each herd keeps its mix of females, males and juveniles.' },
+    { v: 'by_count', label: 'By count', fields: [cntF('Count', 50)],
+      help: 'Adds this many animals in total, spread over the herds in proportion to herd size. Each herd keeps its mix of females, males and juveniles.' },
+    { v: 'to_range', label: 'Herds to size range', fields: rngF(10, 15),
+      help: 'Every herd smaller than the low end is topped up to a random size between the two numbers. Herds that are already big enough are left alone.' },
+  ] },
+  shrink: { label: 'Shrink', modes: [
+    { v: 'by_percent', label: 'By percent', fields: [pctF('Percent', 1, 100, 20)],
+      help: 'Removes this many percent of the animals, spread over the herds in proportion to herd size. A herd leader is never removed unless the whole herd goes.' },
+    { v: 'by_count', label: 'By count', fields: [cntF('Count', 50)],
+      help: 'Removes this many animals in total, spread over the herds in proportion to herd size. A herd leader is never removed.' },
+    { v: 'to_range', label: 'Herds down to size range', fields: rngF(8, 12),
+      help: 'Every herd bigger than the high end is cut down to a random size between the two numbers. Herds that are already small enough are left alone.' },
+  ] },
+  fitness: { label: 'Fitness', modes: [
+    { v: 'set', label: 'Set to', fields: [fitF('Set everyone to', 0.8)], help: 'Gives every selected animal exactly this fitness (0.01 to 1.00).' },
+    { v: 'add', label: 'Add', fields: [fitF('Add', 0.1, { min: -0.99, max: 0.99, nonzero: true, range: 'between -0.99 and 0.99 (not 0)' })],
+      help: 'Adds this to every animal\'s fitness. Use a negative number to lower it. The result always stays between 0.01 and 1.00.' },
+    { v: 'multiply', label: 'Multiply', fields: [fitF('Multiply by', 1.1, { min: 0.1, max: 10, range: 'between 0.10 and 10' })],
+      help: 'Multiplies every animal\'s fitness by this number, for example 1.10 for 10% better. The result stays between 0.01 and 1.00.' },
+    { v: 'random', label: 'Random between', fields: [
+      { k: 'low', name: 'The low end', label: 'From', min: 0.01, max: 1, step: 0.01, def: 0.5 },
+      { k: 'high', name: 'The high end', label: 'to', min: 0.01, max: 1, step: 0.01, def: 0.9 }],
+      help: 'Gives each animal its own random fitness between the two numbers.' },
+    { v: 'raise_to_min', label: 'Raise everyone below X to X', fields: [fitF('Raise everyone below', 0.6)],
+      help: 'Animals below this fitness are lifted up to it. Animals already at or above it are not touched.' },
+  ] },
+};
+const OP_HELP = {
+  grow: 'Make the selected species more numerous.',
+  shrink: 'Make the selected species less numerous.',
+  fitness: 'Change how fit the selected species are. Fitter animals are stronger and have better trophy quality.',
+};
+
+async function openPopulationDialog() {
+  if (!S.data || readOnly() || S.busy) return;
+  const chunk = S.data.chunk;
+  const summary = await api('get_species_summary', chunk);
+  const P = { op: 'grow', species: new Set(summary.map((s) => s.key)), mode: { grow: 'by_percent', shrink: 'by_percent', fitness: 'set' },
+    vals: {}, include: { mixed: true, bachelor: true, single: true }, pick: 'random', minHerd: '1' };
+  let fresh = null;       // { sig } of the preview currently shown and valid
+  let seq = 0, timer = null;
+  const modeDef = () => POP_OPS[P.op].modes.find((m) => m.v === P.mode[P.op]);
+  const valKey = (f) => `${P.op}.${P.mode[P.op]}.${f.k}`;
+  const valOf = (f) => (valKey(f) in P.vals ? P.vals[valKey(f)] : String(f.def));
+
+  // -- left: species checklist
+  const spList = h('ul', { id: 'pop-species', class: 'pop-species' });
+  const spBoxes = new Map();
+  for (const s of summary) {
+    const cb = h('input', { type: 'checkbox', checked: true, 'aria-label': `${s.name}, ${fmt(s.total)} animals, mean fitness ${fit2(s.mean_fitness)}` });
+    cb.addEventListener('change', () => { if (cb.checked) P.species.add(s.key); else P.species.delete(s.key); changed(); });
+    spBoxes.set(s.key, cb);
+    spList.append(h('li', {}, h('label', {}, cb, h('span', { class: 'sp-name' }, s.name),
+      h('span', { class: 'sp-count' }, fmt(s.total)), h('span', { class: 'sp-fit', title: 'Mean fitness' }, fit2(s.mean_fitness)))));
+  }
+  const setAll = (on) => { P.species = new Set(on ? summary.map((s) => s.key) : []); for (const [k, cb] of spBoxes) cb.checked = P.species.has(k); changed(); };
+  const left = h('div', { class: 'pop-left' },
+    h('h3', {}, 'Species'),
+    h('div', { class: 'menu-actions' },
+      h('button', { type: 'button', id: 'pop-sp-all', onclick: () => setAll(true) }, 'All'),
+      h('button', { type: 'button', id: 'pop-sp-none', onclick: () => setAll(false) }, 'None')),
+    h('div', { class: 'pop-sp-head note' }, h('span', { class: 'sp-name' }, 'Species'), h('span', { class: 'sp-count' }, 'Animals'), h('span', { class: 'sp-fit' }, 'Fitness')),
+    spList);
+
+  // -- right: tabs, controls, preview
+  const tabs = h('div', { class: 'pop-tabs', role: 'tablist', 'aria-label': 'Operation' });
+  const tabBtns = {};
+  for (const [op, def] of Object.entries(POP_OPS)) {
+    const b = h('button', { type: 'button', role: 'tab', id: `pop-tab-${op}`, 'aria-controls': 'pop-panel',
+      onclick: () => { P.op = op; renderControls(); changed(); } }, def.label);
+    tabBtns[op] = b;
+    tabs.append(b);
+  }
+  tabs.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+    const ops = Object.keys(POP_OPS);
+    const i = (ops.indexOf(P.op) + (e.key === 'ArrowRight' ? 1 : ops.length - 1)) % ops.length;
+    e.preventDefault();
+    tabBtns[ops[i]].click();
+    tabBtns[ops[i]].focus();
+  });
+  const panel = h('div', { id: 'pop-panel', role: 'tabpanel', class: 'pop-panel' });
+  const msg = h('p', { id: 'pop-msg', class: 'pop-msg', role: 'alert', hidden: true });
+  const status = h('p', { id: 'pop-status', class: 'note', 'aria-live': 'polite' });
+  const prevBox = h('div', { id: 'pop-preview', class: 'pop-preview' });
+  const right = h('div', { class: 'pop-right' }, tabs, panel, msg, h('h3', {}, 'Preview'), status, prevBox);
+
+  function renderControls() {
+    for (const [op, b] of Object.entries(tabBtns)) { b.setAttribute('aria-selected', String(op === P.op)); b.tabIndex = op === P.op ? 0 : -1; }
+    panel.setAttribute('aria-labelledby', `pop-tab-${P.op}`);
+    clear(panel);
+    const def = POP_OPS[P.op];
+    const mode = h('div', { class: 'fit-modes pop-modes', role: 'radiogroup', 'aria-label': `${def.label} mode` });
+    for (const m of def.modes) {
+      const r = h('input', { type: 'radio', name: 'pop-mode', value: m.v, checked: m.v === P.mode[P.op] });
+      r.addEventListener('change', () => { P.mode[P.op] = m.v; renderControls(); changed(); });
+      mode.append(h('label', { class: 'radio' }, r, m.label));
+    }
+    const md = modeDef();
+    const fields = h('div', { class: 'fit-row pop-fields' });
+    for (const f of md.fields) {
+      const inp = h('input', { type: 'number', id: `pop-f-${f.k}`, min: f.min, max: f.max, step: f.step, value: valOf(f), 'aria-label': f.name });
+      inp.addEventListener('input', () => { P.vals[valKey(f)] = inp.value; changed(); });
+      fields.append(h('label', { class: 'fld' }, f.label, inp, f.unit ? h('span', { class: 'note' }, f.unit) : null));
+    }
+    panel.append(h('p', { class: 'note' }, OP_HELP[P.op]), mode, fields, h('p', { class: 'note pop-help', id: 'pop-help' }, md.help));
+    if (P.op === 'shrink') {
+      const pick = h('select', { id: 'pop-pick', 'aria-label': 'Remove first' }, POP_PICK.map(([v, l]) => h('option', { value: v }, l)));
+      pick.value = P.pick;
+      pick.addEventListener('change', () => { P.pick = pick.value; changed(); });
+      const mh = h('input', { type: 'number', id: 'pop-minherd', min: 1, max: 100, step: 1, value: P.minHerd, 'aria-label': 'Minimum herd size' });
+      mh.addEventListener('input', () => { P.minHerd = mh.value; changed(); });
+      panel.append(h('div', { class: 'fit-row' }, h('label', { class: 'fld' }, 'Remove first', pick), h('label', { class: 'fld' }, 'Never go below', mh, h('span', { class: 'note' }, 'animals per herd'))));
+    }
+    const inc = h('div', { class: 'fit-row pop-include', role: 'group', 'aria-label': 'Herd types' }, h('span', { class: 'note' }, 'Herd types:'));
+    for (const [k, l] of POP_INCLUDE) {
+      const cb = h('input', { type: 'checkbox', checked: P.include[k], 'aria-label': l });
+      cb.addEventListener('change', () => { P.include[k] = cb.checked; changed(); });
+      inc.append(h('label', { class: 'fld' }, cb, l));
+    }
+    panel.append(inc);
+  }
+
+  /** Reads the inputs; returns { params } or { error }. */
+  function collect() {
+    if (!P.species.size) return { error: 'Pick at least one species.' };
+    if (!POP_INCLUDE.some(([k]) => P.include[k])) return { error: 'Pick at least one herd type.' };
+    const md = modeDef();
+    const params = { mode: md.v, include: POP_INCLUDE.map(([k]) => k).filter((k) => P.include[k]) };
+    const bad = [];
+    for (const f of md.fields) {
+      const t = valOf(f).trim().replace(',', '.');
+      const v = t === '' ? NaN : Number(t);
+      const fmtRange = f.range || (f.step < 1 ? `between ${f.min.toFixed(2)} and ${f.max.toFixed(2)}` : `between ${fmt(f.min)} and ${fmt(f.max)}`);
+      let err = null;
+      if (!Number.isFinite(v)) err = `${f.name} must be a number ${fmtRange}.`;
+      else if (v < f.min || v > f.max || (f.nonzero && v === 0)) err = `${f.name} must be ${fmtRange}.`;
+      else if (f.int && !Number.isInteger(v)) err = `${f.name} must be a whole number ${fmtRange}.`;
+      document.getElementById(`pop-f-${f.k}`)?.setAttribute('aria-invalid', err ? 'true' : 'false');
+      if (err) bad.push(err); else params[f.k] = v;
+    }
+    if (bad.length) return { error: bad[0] };
+    if ('low' in params && params.low > params.high) {
+      document.getElementById('pop-f-low')?.setAttribute('aria-invalid', 'true');
+      return { error: `${md.fields[0].name} must not be above ${md.fields[1].name.toLowerCase()} (${fmt(params.low, md.fields[0].step < 1 ? 2 : 0)} > ${fmt(params.high, md.fields[1].step < 1 ? 2 : 0)}).` };
+    }
+    if (P.op === 'shrink') {
+      const mh = Number(P.minHerd);
+      if (P.minHerd.trim() === '' || !Number.isInteger(mh) || mh < 1 || mh > 100) return { error: 'Minimum herd size must be a whole number between 1 and 100.' };
+      params.pick = P.pick;
+      params.min_herd_size = mh;
+      params.keep_juveniles_ratio = true;
+    }
+    if (P.op === 'grow') params.mix = 'herd';
+    return { params };
+  }
+  const signature = (c) => JSON.stringify([P.op, [...P.species].sort(), c.params]);
+
+  const applyBtn = () => ctx.buttons['pop-apply'];
+  const syncApply = () => { if (applyBtn()) applyBtn().disabled = !fresh; };
+  function showMsg(text) { msg.textContent = text || ''; msg.hidden = !text; }
+
+  function changed() {
+    fresh = null;
+    seq += 1;
+    clearTimeout(timer);
+    syncApply();
+    const c = collect();
+    if (c.error) { showMsg(c.error); status.textContent = ''; clear(prevBox); return; }
+    showMsg('');
+    status.textContent = 'Calculating preview…';
+    const mine = seq;
+    timer = setTimeout(() => runPreview(c, mine), 300);
+  }
+
+  async function runPreview(c, mine) {
+    let res;
+    try { res = await api('preview_population', chunk, P.op, [...P.species], c.params); }
+    catch (e) { if (mine === seq) { showMsg(e.message || String(e)); status.textContent = ''; clear(prevBox); } return; }
+    if (mine !== seq) return; // inputs changed while we waited
+    renderPreview(res);
+    const nothing = !res.animals_added && !res.animals_removed && !res.animals_changed;
+    if (nothing) { showMsg('This would not change anything. Try different numbers or more herd types.'); status.textContent = ''; return; }
+    status.textContent = 'Preview is up to date. Nothing has been changed yet.';
+    fresh = { sig: signature(c) };
+    syncApply();
+  }
+
+  function renderPreview(res) {
+    clear(prevBox);
+    const cell = (b, a, d = 0) => {
+      const same = Math.abs(a - b) < (d ? 0.005 : 0.5);
+      const sign = a > b ? 'up' : 'down';
+      return h('td', { class: same ? '' : sign }, same ? fmt(b, d) : `${fmt(b, d)} → ${fmt(a, d)}`);
+    };
+    const rows = res.per_species.map((s) => h('tr', { 'data-species': s.key },
+      h('th', { scope: 'row' }, s.name), cell(s.before.total, s.after.total), cell(s.before.F, s.after.F), cell(s.before.M, s.after.M),
+      cell(s.before.juvenile, s.after.juvenile), cell(s.before.mean_fitness, s.after.mean_fitness, 2)));
+    prevBox.append(
+      h('div', { id: 'pop-summary', class: 'pop-summary' },
+        h('span', {}, 'Herds touched ', h('b', {}, fmt(res.herds_touched))),
+        h('span', {}, 'Animals added ', h('b', {}, fmt(res.animals_added))),
+        h('span', {}, 'removed ', h('b', {}, fmt(res.animals_removed))),
+        h('span', {}, 'changed ', h('b', {}, fmt(res.animals_changed)))),
+      h('div', { class: 'pop-table-wrap' }, h('table', { class: 'cmp', id: 'pop-table', 'aria-label': 'Preview per species' },
+        h('thead', {}, h('tr', {}, ['Species', 'Total', 'F', 'M', 'Juv', 'Mean fitness'].map((t) => h('th', { scope: 'col' }, t)))),
+        h('tbody', {}, rows))));
+  }
+
+  const body = h('div', { class: 'pop' }, left, right);
+  const ctx = openModal({ title: 'Population tools', body, buttons: [
+    { id: 'pop-close', label: 'Close', value: false },
+    { id: 'pop-apply', label: 'Apply', aria: 'Apply population change', primary: true, value: true, onclick: async (c) => {
+      const col = collect();
+      if (col.error || !fresh || fresh.sig !== signature(col)) { c.setError('The preview is out of date. Wait for it to refresh.'); setTimeout(syncApply, 0); return false; }
+      const res = await mutate((rev) => api('apply_population', chunk, rev, P.op, [...P.species], col.params), { onError: (m) => c.setError(m) });
+      if (!res) { setTimeout(syncApply, 0); return false; }
+      toast(res.change ? res.change.label : 'Population updated.', 'ok');
+      return true;
+    } },
+  ] });
+  ctx.el.classList.add('modal-wide');
+  ctx.el.id = 'pop-dialog';
+  const origClose = ctx.close;
+  ctx.close = (v) => { clearTimeout(timer); seq += 1; origClose(v); };
+  syncApply();
+  renderControls();
+  changed();
+  tabBtns[P.op].focus();
+}
+
 async function removeSelected() {
   if (!S.herd || !S.checked.size) return;
   const ids = [...S.checked];
@@ -1113,6 +1356,7 @@ async function init() {
   $('adv-go').addEventListener('click', advancedAdd);
   $('remove-btn').addEventListener('click', removeSelected);
   $('fitness-btn').addEventListener('click', openFitnessDialog);
+  $('pop-btn').addEventListener('click', guard(openPopulationDialog));
   $('player-toggle').addEventListener('change', drawPlayer);
   $('centre-btn').addEventListener('click', centreOnPlayer);
   $('move-btn').addEventListener('click', () => (S.moving ? exitMove() : enterMove()));
