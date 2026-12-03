@@ -17,7 +17,7 @@ from pathlib import Path
 from woh2save.container import SaveFile
 from woh2save.edits import AddSpec, MapEditor
 from woh2save.population import Herd
-from woh2save.world import POPULATION, WorldChunk
+from woh2save.world import POPULATION, PlayerPose, WorldChunk, read_player
 
 from .species import common_name
 
@@ -368,6 +368,81 @@ class EditSession:
         def op(e: MapEditor):
             e.move_herd(self._herd(e, herd), dx_m * 100.0, dy_m * 100.0, dz_m * 100.0)
             return f"Moved herd #{herd} by {dist:.0f} m", {"moved": n}
+
+        return self._apply(chunk, rev, op, hint=leader)
+
+    # ------------------------------------------------------------------ player / fitness / age
+
+    def get_player(self, chunk: str) -> PlayerPose | None:
+        """The player's pose in ``chunk`` (None if the map has none); never edited."""
+        return read_player(self.editor(chunk).world)
+
+    @staticmethod
+    def _fmt_fit(v: float) -> str:
+        return f"{v:.2f}"
+
+    def set_stats(self, chunk: str, rev: int, ids: list, fitness=None, age=None) -> dict:
+        self._require_editable()
+        self._check_rev(rev)
+        ed = self.editor(chunk)
+        if not isinstance(ids, (list, tuple)) or not ids or not all(_is_int(i) for i in ids):
+            raise ValueError("Pick at least one animal")
+        if fitness is None and age is None:
+            raise ValueError("Enter a fitness and/or an age")
+        if fitness is not None and not _is_num(fitness):
+            raise ValueError("Fitness must be a number between 0.01 and 1.00")
+        if age is not None and not _is_int(age):
+            raise ValueError("Age must be a whole number between 0 and 60")
+        uniq = list(dict.fromkeys(ids))
+        known = {a.id: a for a in ed.pop.animals}
+        unknown = [i for i in uniq if i not in known]
+        if unknown:
+            raise ValueError(f"Unknown animal ids: {unknown[:10]}")
+        names = {common_name(ed.pop.species_name(known[i])) for i in uniq}
+        what = next(iter(names)) if len(names) == 1 else "animal"
+        if age is not None and fitness is None and len(uniq) == 1:
+            label = f"Age of #{uniq[0]} \u2192 {age}"
+        elif fitness is not None and age is None and len(uniq) == 1:
+            label = f"Fitness of #{uniq[0]} \u2192 {self._fmt_fit(fitness)}"
+        else:
+            parts = []
+            if fitness is not None:
+                parts.append(f"fitness {self._fmt_fit(fitness)}")
+            if age is not None:
+                parts.append(f"age {age}")
+            who = what if what != "animal" else ("animal" if len(uniq) == 1 else "animals")
+            label = f"Set {' and '.join(parts)} on {len(uniq)} {who}"
+
+        def op(e: MapEditor):
+            n = e.set_stats(uniq, fitness=fitness, age=age)
+            return label, {"edited": n}
+
+        return self._apply(chunk, rev, op, hint=uniq[0])
+
+    def set_herd_fitness(self, chunk: str, rev: int, herd: int, value=None, low=None,
+                         high=None, ids=None) -> dict:
+        self._require_editable()
+        self._check_rev(rev)
+        ed = self.editor(chunk)
+        h = self._herd(ed, herd)
+        for v in (value, low, high):
+            if v is not None and not _is_num(v):
+                raise ValueError("Fitness must be a number between 0.01 and 1.00")
+        if ids is not None and (not isinstance(ids, (list, tuple)) or not ids
+                                or not all(_is_int(i) for i in ids)):
+            raise ValueError("Pick at least one animal")
+        name = common_name(self._herd_species(ed, h))
+        if value is not None:
+            what = self._fmt_fit(value) if _is_num(value) else str(value)
+        elif low is not None and high is not None:
+            what = f"{self._fmt_fit(low)}-{self._fmt_fit(high)}"
+        else:
+            what = "?"
+        leader = h.members[0]
+
+        def op(e: MapEditor):
+            cnt = e.set_fitness(self._herd(e, herd), value=value, low=low, high=high, ids=ids)
+            return f"Set fitness {what} on {cnt} {name}", {"edited": cnt}
 
         return self._apply(chunk, rev, op, hint=leader)
 

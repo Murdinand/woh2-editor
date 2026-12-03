@@ -368,3 +368,196 @@ def test_not_newest_warning(open_page):
     assert page.locator("#newest-banner").is_visible()
     assert "not your newest save" in page.locator("#newest-banner").inner_text()
     assert page.locator("#ro-banner").is_hidden()
+
+
+# ------------------------------------------------------------------ M2.5: player + fitness
+
+def cell(page, field, index=0):
+    return page.locator(f"#herd-body tr:nth-child({index + 1}) button[data-cell={field}]")
+
+
+def test_player_marker_and_centre(open_page):
+    page = open_page()
+    marker = page.locator("[data-testid=player-marker]")
+    assert marker.count() == 1 and marker.is_visible()
+    box = page.locator("#map").bounding_box()
+    # drawn at the right pixel: world (1906, 2955) -> image px via the mock calibration
+    px, py = 1906 * 100 / 577.5 + 932, 2955 * 100 / 577.5 + 876
+    pos = page.evaluate("window.__woh2.playerPoint()")
+    height = page.evaluate("window.__woh2.size[1]")
+    cx, cy = page.evaluate(
+        f"(() => {{ const p = window.__woh2.map.latLngToContainerPoint("
+        f"L.latLng({height} - {py}, {px})); return [p.x, p.y]; }})()")
+    assert pos == [pytest.approx(cx, abs=0.6), pytest.approx(cy, abs=0.6)]
+    mb = marker.bounding_box()
+    assert mb["x"] + mb["width"] / 2 == pytest.approx(box["x"] + cx, abs=1.5)
+    assert mb["y"] + mb["height"] / 2 == pytest.approx(box["y"] + cy, abs=1.5)
+    assert "facing" in marker.get_attribute("aria-label")
+
+    # tooltip (the mock has no backdrop image, so bring the marker into view first)
+    page.click("#centre-btn")
+    cx, cy = page.evaluate("window.__woh2.playerPoint()")
+    page.mouse.move(box["x"] + cx, box["y"] + cy)
+    page.wait_for_selector(".leaflet-tooltip:has-text('You')")
+    txt = page.locator(".leaflet-tooltip").inner_text()
+    assert "x 1,906" in txt and "y 2,955" in txt and "facing" in txt
+
+    # toggle hides, Centre on me shows again and moves the view
+    page.uncheck("#player-toggle")
+    assert page.locator("[data-testid=player-marker]").count() == 0
+    page.mouse.move(box["x"] + 100, box["y"] + 100)
+    page.evaluate("window.__woh2.map.setView([100, 100], -1, {animate: false})")
+    before = page.evaluate("window.__woh2.map.getCenter()")
+    page.click("#centre-btn")
+    assert page.locator("[data-testid=player-marker]").is_visible()
+    after = page.evaluate("window.__woh2.map.getCenter()")
+    assert (after["lat"], after["lng"]) != (before["lat"], before["lng"])
+    # (the view may be clamped at the map edge in the image-less mock) the marker is on screen
+    mx, my = page.evaluate("window.__woh2.playerPoint()")
+    assert 0 <= mx <= box["width"] and 0 <= my <= box["height"]
+    assert abs(after["lng"] - px) < abs(before["lng"] - px)
+    page.check("#player-toggle")
+    page.evaluate("void window.__woh2.map.setZoom(1, {animate: false})")
+    page.screenshot(path=str(SHOTS / "m25_player_mock.png"))
+
+
+def test_header_and_columns_show_fitness(open_page):
+    page = open_page()
+    open_bison(page)
+    heads = page.locator("#herd-head th").all_inner_texts()
+    assert "Fitness" in heads and "Quality" not in heads
+    mean = page.evaluate("window.__woh2.api('get_map','x').then(m => "
+                         f"m.herds.find(h => h.index === {BISON['index']}).mean_fitness)")
+    facts = page.locator("#herd-facts").inner_text()
+    assert f"{mean:.2f}" in facts
+    page.mouse.move(0, 0)
+    x, y = page.evaluate(f"window.__woh2.herdPoint({BISON['index']})")
+    box = page.locator("#map").bounding_box()
+    page.mouse.move(box["x"] + x, box["y"] + y)
+    page.wait_for_selector(f".leaflet-tooltip:has-text('fitness {mean:.2f}')")
+
+
+def test_inline_fitness_edit_enter_and_escape(open_page):
+    page = open_page()
+    open_bison(page)
+    shots = SHOTS
+    first = cell(page, "fitness")
+    old = first.inner_text()
+    first.click()
+    inp = page.locator("#herd-body input.cell-input")
+    assert inp.is_visible() and inp.evaluate("e => document.activeElement === e")
+    inp.fill("0.33")
+    page.screenshot(path=str(shots / "m25_fitness_edit.png"))
+    page.keyboard.press("Escape")                      # cancels the edit only
+    assert page.locator("#herd-body input.cell-input").count() == 0
+    assert page.locator("#herd-panel").is_visible()
+    assert cell(page, "fitness").inner_text() == old
+    assert counter(page) == "No changes"
+    # focus returns to the cell button
+    assert cell(page, "fitness").evaluate("e => document.activeElement === e")
+
+    cell(page, "fitness").click()
+    page.locator("#herd-body input.cell-input").fill("0.33")
+    page.keyboard.press("Enter")
+    wait_change(page, "1 change")
+    row_id = page.locator("#herd-body tr").first.get_attribute("data-id")
+    got = page.evaluate("window.__woh2.state.changes[0].label")
+    assert got == f"Fitness of #{row_id} → 0.33"
+    assert page.locator("#herd-panel").is_visible()
+    shown = page.locator(f"#herd-body tr[data-id='{row_id}'] button[data-cell=fitness]")
+    assert shown.inner_text() == "0.33"
+    # second Escape (nothing being edited) closes the panel
+    page.keyboard.press("Escape")
+    page.wait_for_function("document.getElementById('herd-panel').hidden")
+
+
+def test_inline_age_edit_and_errors(open_page):
+    page = open_page()
+    open_bison(page)
+    adult = page.locator("#herd-body tr:not(:has(td:nth-child(5):text-is('yes')))").first
+    rid = adult.get_attribute("data-id")
+    btn = adult.locator("button[data-cell=age]")
+    btn.click()
+    inp = page.locator("#herd-body input.cell-input")
+    inp.fill("61")
+    page.keyboard.press("Enter")
+    assert "between 0 and 60" in page.locator("#toast").inner_text()
+    assert inp.is_visible() and inp.get_attribute("aria-invalid") == "true"
+    assert counter(page) == "No changes"
+    inp.fill("9")
+    page.keyboard.press("Enter")
+    wait_change(page, "1 change")
+    assert page.evaluate("window.__woh2.state.changes[0].label") == f"Age of #{rid} → 9"
+    assert page.locator(f"#herd-body tr[data-id='{rid}'] button[data-cell=age]").inner_text() == "9"
+
+
+def test_inline_fitness_out_of_range_shows_error(open_page):
+    page = open_page()
+    open_bison(page)
+    cell(page, "fitness", 1).click()
+    inp = page.locator("#herd-body input.cell-input")
+    for bad in ("1.5", "0", "-2", ""):
+        inp.fill(bad)
+        page.keyboard.press("Enter")
+        assert "between 0.01 and 1.00" in page.locator("#toast").inner_text()
+        assert inp.is_visible()
+    assert counter(page) == "No changes"
+    page.keyboard.press("Escape")
+    assert page.locator("#herd-body input.cell-input").count() == 0
+
+
+def test_bulk_fitness_whole_herd_and_selected(open_page):
+    page = open_page()
+    open_bison(page)
+    page.click("#fitness-btn")
+    page.wait_for_selector(".modal")
+    assert "all 19 animals" in page.locator(".modal-body").inner_text()
+    page.screenshot(path=str(SHOTS / "m25_bulk_fitness.png"))
+    page.fill("#fit-value", "1.5")
+    page.click("#fit-apply")
+    assert "between 0.01 and 1.00" in page.locator(".modal-error").inner_text()
+    assert page.locator(".modal").count() == 1
+    page.fill("#fit-value", "0.8")
+    page.click("#fit-apply")
+    wait_change(page, "1 change")
+    assert page.locator(".modal").count() == 0
+    vals = page.locator("#herd-body button[data-cell=fitness]").all_inner_texts()
+    assert len(vals) == 19 and set(vals) == {"0.80"}
+    assert "0.80" in page.locator("#herd-facts").inner_text()
+    label = page.evaluate("window.__woh2.state.changes[0].label")
+    assert label.startswith("Set fitness 0.80 on 19 ")
+
+    # selected rows only, random range
+    boxes = page.locator("#herd-body input[type=checkbox]")
+    for i in (1, 2, 3):
+        boxes.nth(i).check()
+    page.click("#fitness-btn")
+    assert "3 selected animals" in page.locator(".modal-body").inner_text()
+    page.check("input[name=fit-mode][value=range]")
+    page.fill("#fit-low", "0.2")
+    page.fill("#fit-high", "0.1")
+    page.click("#fit-apply")
+    assert "must not be above" in page.locator(".modal-error").inner_text()
+    page.fill("#fit-high", "0.3")
+    page.keyboard.press("Enter")                         # Enter in a field applies
+    wait_change(page, "2 changes")
+    texts = page.locator("#herd-body button[data-cell=fitness]").all_inner_texts()
+    vals = [float(v) for v in texts]
+    assert sum(1 for v in vals if 0.19 <= v <= 0.31) == 3
+    assert sum(1 for v in vals if v == 0.8) == 16
+
+
+def test_bulk_dialog_escape_and_readonly(open_page):
+    page = open_page()
+    open_bison(page)
+    page.click("#fitness-btn")
+    page.wait_for_selector(".modal")
+    page.keyboard.press("Escape")
+    assert page.locator(".modal").count() == 0
+    assert page.locator("#herd-panel").is_visible()
+    assert page.locator("#fitness-btn").evaluate("e => document.activeElement === e")
+    ro = open_page("mock=1&readonly=1")
+    click_herd(ro, BISON["index"])
+    assert ro.locator("#fitness-btn").is_disabled()
+    assert ro.locator("button[data-cell=fitness]").first.is_disabled()
+    assert ro.locator("button[data-cell=age]").first.is_disabled()

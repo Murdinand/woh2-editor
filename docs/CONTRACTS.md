@@ -337,3 +337,6 @@ reload with SaveFile, verify()==[], every world population parses and validate()
   Enter saves, Escape cancels); "Age" editable the same way. Header shows mean fitness.
 - Bulk: "Set fitness…" acts on selected rows (or whole herd if none): value, or random range.
 - Herd tooltip shows mean fitness.
+- M2.5 amendment: `MapEditor.set_fitness(..., ids=None)` and `set_herd_fitness(..., ids=None)` take an
+  optional subset of the herd's members (used by the "Set fitness..." dialog on selected rows);
+  change `counts` gain an `edited` key; labels for one animal: "Fitness of #id -> 0.33".

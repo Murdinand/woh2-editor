@@ -6,10 +6,11 @@
 const HANDLED = new Set([
   'open_save', 'get_map', 'get_herd', 'get_state', 'heal', 'quick_add', 'add_animals', 'remove_animals',
   'set_leader', 'move_herd', 'undo', 'redo', 'discard_all', 'save', 'list_backups', 'restore_backup',
-  'preview_grow', 'grow_species',
+  'preview_grow', 'grow_species', 'get_player', 'set_stats', 'set_herd_fitness',
 ]);
 const clone = (o) => structuredClone(o);
 const SAVE_PATH = 'C:/Users/Mock/AppData/Local/WOTH2/Saved/SaveGames/Account_0/SaveData.nrgs';
+const PLAYER = { x_m: 1906.0, y_m: 2955.0, z_m: 120.5, yaw_deg: -18.0 };
 const BACKUP_DIR = 'C:/Users/Mock/.woh2-editor/backups/Account_0/';
 
 export function createMockApi(loadJson, flags = new URLSearchParams()) {
@@ -33,7 +34,14 @@ export function createMockApi(loadJson, flags = new URLSearchParams()) {
       ready = (async () => {
         const map = await loadJson('get_map');
         const herds = {};
-        for (const hd of map.herds) herds[hd.index] = await loadJson(`get_herd_${hd.index}`);
+        for (const hd of map.herds) {
+          herds[hd.index] = await loadJson(`get_herd_${hd.index}`);
+          for (const m of herds[hd.index].members) if (m.fitness == null) m.fitness = m.quality;
+        }
+        for (const hd of map.herds) {
+          const ms = herds[hd.index].members;
+          hd.mean_fitness = herds[hd.index].mean_fitness = ms.reduce((t, m) => t + m.fitness, 0) / ms.length;
+        }
         cur = { map, herds };
         saved = clone(cur);
       })();
@@ -64,12 +72,13 @@ export function createMockApi(loadJson, flags = new URLSearchParams()) {
       const F = ms.filter((m) => !m.juvenile && m.sex === 'F').length;
       const M = ms.filter((m) => !m.juvenile && m.sex === 'M').length;
       d.type = herdType(ms);
+      d.mean_fitness = ms.reduce((a, m) => a + m.fitness, 0) / ms.length;
       d.leader = ms[0].id;
       ms.forEach((m, i) => { m.leader = i === 0; });
       const prev = cur.map.herds.find((x) => x.x_m === d.x_m && x.y_m === d.y_m && x.species === d.species);
       const img = prev ? prev.img : null;
       mapHerds.push({ index: d.index, species: d.species, name: d.name, size: ms.length, F, M, juvenile: juv,
-        type: d.type, x_m: d.x_m, y_m: d.y_m, img });
+        type: d.type, mean_fitness: d.mean_fitness, x_m: d.x_m, y_m: d.y_m, img });
       const t = sp.get(d.species) || { key: d.species, name: names.get(d.species) || d.name, F: 0, M: 0, juvenile: 0, total: 0, herds: 0 };
       t.F += F; t.M += M; t.juvenile += juv; t.total += ms.length; t.herds += 1;
       sp.set(d.species, t);
@@ -120,7 +129,7 @@ export function createMockApi(loadJson, flags = new URLSearchParams()) {
     const ang = rnd(0, Math.PI * 2);
     const dist = rnd(2.5, 9);
     const q = Math.min(0.95, Math.max(0.05, tpl.quality + rnd(-0.08, 0.08)));
-    return { id: nextAnimalId++, sex: spec.sex, juvenile: !adult, flag: adult ? 1 : 0, age, quality: Math.round(q * 100) / 100,
+    return { id: nextAnimalId++, sex: spec.sex, juvenile: !adult, flag: adult ? 1 : 0, age, quality: Math.round(q * 100) / 100, fitness: Math.round(q * 100) / 100,
       seed: Math.floor(rnd(0, 2 ** 31)), wounded: false, min_health: 1.0,
       x_m: spec.x_m ?? Math.round((d.x_m + Math.cos(ang) * dist) * 10) / 10,
       y_m: spec.y_m ?? Math.round((d.y_m + Math.sin(ang) * dist) * 10) / 10,
@@ -159,6 +168,55 @@ export function createMockApi(loadJson, flags = new URLSearchParams()) {
     },
     async get_map(chunk) { await init(); void chunk; return clone(cur.map); },
     async get_herd(chunk, index) { await init(); void chunk; return clone(need(index)); },
+    async get_player(chunk) {
+      await init(); void chunk;
+      const cp = cur.map.calibration;
+      const img = cp ? [Math.round((PLAYER.x_m * 100 / cp.cm_per_px + cp.origin_px[0]) * 10) / 10,
+        Math.round((PLAYER.y_m * 100 / cp.cm_per_px + cp.origin_px[1]) * 10) / 10] : null;
+      return { ...PLAYER, img };
+    },
+    async set_stats(chunk, r, ids, fitness = null, age = null) {
+      await init(); checkRev(r); ro();
+      if (!ids || !ids.length) throw new Error('Pick at least one animal');
+      if (fitness == null && age == null) throw new Error('Enter a fitness and/or an age');
+      if (fitness != null && !(fitness >= 0.01 && fitness <= 1)) throw new Error(`Fitness must be a number between 0.01 and 1.00, got ${fitness}`);
+      if (age != null && !(Number.isInteger(age) && age >= 0 && age <= 60)) throw new Error(`Age must be a whole number between 0 and 60, got ${age}`);
+      const set = new Set(ids);
+      const ms = Object.values(cur.herds).flatMap((d) => d.members).filter((m) => set.has(m.id));
+      if (ms.length !== set.size) throw new Error('Unknown animal ids');
+      if (age != null && age > 3) {
+        const kid = ms.find((m) => m.juvenile);
+        if (kid) throw new Error(`A juvenile cannot be older than 3 (animal ${kid.id}); pick adults or an age of 3 or less`);
+      }
+      const owner = Object.values(cur.herds).find((d) => d.members.some((m) => set.has(m.id)));
+      let label;
+      if (ms.length === 1) label = age != null && fitness == null ? `Age of #${ms[0].id} \u2192 ${age}` : fitness != null && age == null ? `Fitness of #${ms[0].id} \u2192 ${fitness.toFixed(2)}` : null;
+      if (!label) {
+        const parts = [];
+        if (fitness != null) parts.push(`fitness ${fitness.toFixed(2)}`);
+        if (age != null) parts.push(`age ${age}`);
+        label = `Set ${parts.join(' and ')} on ${ms.length} ${ms.length === 1 ? owner.name : 'animals'}`;
+      }
+      return commit(label, { edited: ms.length }, owner.index, () => {
+        for (const m of ms) { if (fitness != null) { m.fitness = fitness; m.quality = fitness; } if (age != null) m.age = age; }
+      });
+    },
+    async set_herd_fitness(chunk, r, herd, value = null, low = null, high = null, ids = null) {
+      await init(); checkRev(r); ro();
+      const d = need(herd);
+      const okf = (v) => typeof v === 'number' && v >= 0.01 && v <= 1;
+      if (value != null) { if (!okf(value)) throw new Error(`Fitness must be a number between 0.01 and 1.00, got ${value}`); }
+      else if (low == null || high == null) throw new Error('Give a value, or both a low and a high fitness');
+      else if (!okf(low) || !okf(high)) throw new Error('Fitness must be a number between 0.01 and 1.00');
+      else if (low > high) throw new Error(`Low fitness (${low}) must not exceed high fitness (${high})`);
+      const set = ids ? new Set(ids) : null;
+      const ms = d.members.filter((m) => !set || set.has(m.id));
+      if (!ms.length || (set && ms.length !== set.size)) throw new Error('Pick animals from this herd');
+      const what = value != null ? value.toFixed(2) : `${low.toFixed(2)}-${high.toFixed(2)}`;
+      return commit(`Set fitness ${what} on ${ms.length} ${ms.length === 1 ? d.name : d.name}`, { edited: ms.length }, herd, () => {
+        for (const m of ms) { m.fitness = value != null ? value : rnd(low, high); m.quality = m.fitness; }
+      });
+    },
     async get_state() {
       await init();
       return { path: SAVE_PATH, rev, dirty: applied.length > 0, read_only: readOnly(),

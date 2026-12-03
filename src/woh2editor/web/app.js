@@ -103,7 +103,12 @@ function toast(msg, kind = 'error', ms = 6000) {
 const guard = (fn) => async (...a) => { try { return await fn(...a); } catch (e) { toast(e.message || String(e)); } };
 
 const fmt = (n, d = 0) => Number(n).toLocaleString('en-US', { maximumFractionDigits: d, minimumFractionDigits: d });
-const herdLabel = (hd) => `${hd.name} · ${hd.size} (${hd.F}F ${hd.M}M ${hd.juvenile} juv)`;
+const fit2 = (v) => (v == null ? '—' : Number(v).toFixed(2));
+const herdLabel = (hd) => `${hd.name} · ${hd.size} (${hd.F}F ${hd.M}M ${hd.juvenile} juv)`
+  + (hd.mean_fitness != null ? ` · fitness ${fit2(hd.mean_fitness)}` : '');
+const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+/** yaw 0 = +X (east), positive toward +Y (south on the map) -> compass bearing, map north = up. */
+const facing = (yaw) => COMPASS[Math.round((((yaw + 90) % 360) + 360) % 360 / 45) % 8];
 
 // ---------------------------------------------------------------- palette
 // 12 colours chosen to stand out on a green/blue map (with a dark outline); known species are pinned
@@ -147,6 +152,7 @@ const S = {
   selected: null,      // herd index
   sort: { key: 'id', dir: 1 },
   herd: null,
+  player: null,        // get_player result for the open map (or null)
   st: null,            // get_state result (M2)
   busy: false,         // a mutating call is in flight
   checked: new Set(),  // ticked member ids in the herd table
@@ -159,7 +165,7 @@ const NO_EDIT_STATE = { rev: 0, dirty: false, read_only: true, read_only_reason:
   can_undo: false, can_redo: false, changes: [], is_newest_save: true, newest_save_path: null };
 const readOnly = () => !S.st || S.st.read_only;
 let map, imageLayer, gridLayer, herdLayer, pointLayer, markers = new Map();
-let pointRenderer, herdRenderer;
+let pointRenderer, herdRenderer, playerMarker = null;
 
 // Leaflet CRS.Simple: lat = size_y - py, lng = px
 const toLatLng = (px, py) => [S.size[1] - py, px];
@@ -263,7 +269,39 @@ function drawPoints() {
   $('map').dataset.livePoints = String(shown);
 }
 
-function redraw() { drawGrid(); drawHerds(); drawPoints(); }
+const playerLatLng = () => herdLatLng({ x_m: S.player.x_m, y_m: S.player.y_m });
+
+/** White arrow with a dark outline pointing along the player's yaw, above the herd markers. */
+function drawPlayer() {
+  if (playerMarker) { map.removeLayer(playerMarker); playerMarker = null; }
+  const btn = $('centre-btn');
+  btn.disabled = !S.player;
+  btn.title = S.player ? 'Centre the map on the player' : 'No player position in this map';
+  const tog = $('player-toggle');
+  tog.disabled = !S.player;
+  if (!S.player || !tog.checked) return;
+  const p = S.player;
+  const svg = `<svg viewBox="-20 -20 40 40" width="40" height="40" aria-hidden="true" focusable="false">`
+    + '<circle r="17" fill="rgba(0,0,0,.28)" stroke="rgba(255,255,255,.55)" stroke-width="1.5"/>'
+    + `<g transform="rotate(${Number(p.yaw_deg)})"><path d="M15 0 L-10 -10 L-4 0 L-10 10 Z" fill="#fff" stroke="#000" stroke-width="3" stroke-linejoin="round"/>`
+    + '<path d="M15 0 L-10 -10 L-4 0 L-10 10 Z" fill="#fff"/></g></svg>';
+  const el = h('div', { class: 'player-icon', 'data-testid': 'player-marker', role: 'img',
+    'aria-label': `You are here, facing ${facing(p.yaw_deg)}` });
+  el.innerHTML = svg; // static markup built from a number only
+  const icon = L.divIcon({ className: 'player-wrap', html: el, iconSize: [40, 40], iconAnchor: [20, 20] });
+  playerMarker = L.marker(playerLatLng(), { icon, keyboard: false, zIndexOffset: 1500 }).addTo(map);
+  playerMarker.bindTooltip(h('span', {}, `You · x ${fmt(p.x_m)}, y ${fmt(p.y_m)} m · facing ${facing(p.yaw_deg)}`),
+    { direction: 'top', offset: [0, -14] });
+}
+
+function centreOnPlayer() {
+  if (!S.player || !map) return;
+  $('player-toggle').checked = true;
+  drawPlayer();
+  map.setView(playerLatLng(), Math.max(map.getZoom(), 0), { animate: false });
+}
+
+function redraw() { drawGrid(); drawHerds(); drawPoints(); drawPlayer(); }
 
 // ---------------------------------------------------------------- species filter
 function buildSpeciesMenu() {
@@ -327,6 +365,7 @@ async function loadMap(chunk) {
   const data = await api('get_map', chunk);
   S.data = data;
   S.points = null;
+  S.player = await api('get_player', chunk).catch(() => null);
   $('live-toggle').checked = false;
   if (map.hasLayer(pointLayer)) map.removeLayer(pointLayer);
   S.visible = new Set(data.species.map((s) => s.key));
@@ -355,7 +394,7 @@ function captureBaseline(data) {
 
 // ---------------------------------------------------------------- herd panel
 const COLUMNS = [
-  ['id', 'ID'], ['sex', 'Sex'], ['age', 'Age'], ['juvenile', 'Juv'], ['min_health', 'Health'], ['quality', 'Quality'],
+  ['id', 'ID'], ['sex', 'Sex'], ['age', 'Age'], ['juvenile', 'Juv'], ['min_health', 'Health'], ['fitness', 'Fitness'],
   ['leader', 'Lead'],
 ];
 
@@ -404,6 +443,7 @@ function renderHerd() {
   row('Size', `${d.members.length}` + (hd.size != null ? ` (${hd.F}F ${hd.M}M ${hd.juvenile} juv)` : ''));
   row('Type', d.type);
   row('Leader ID', d.leader);
+  row('Mean fitness', fit2(d.mean_fitness));
   row('Position', `x ${fmt(d.x_m, 1)} m, y ${fmt(d.y_m, 1)} m, z ${fmt(d.z_m, 1)} m`);
   const ids = new Set(d.members.map((m) => m.id));
   for (const id of [...S.checked]) if (!ids.has(id)) S.checked.delete(id);
@@ -448,14 +488,80 @@ function renderHerd() {
         'aria-label': `Make animal ${m.id} the leader`, onclick: () => makeLeader(m.id) }, 'Make leader'));
     const tr = h('tr', { class: m.wounded ? 'wounded' : '', title: m.wounded ? 'Wounded' : '', 'data-id': m.id },
       h('td', { class: 'chk' }, cb),
-      h('td', {}, m.id), h('td', {}, m.sex), h('td', {}, fmt(m.age, 1)), h('td', {}, m.juvenile ? 'yes' : ''),
-      h('td', {}, `${fmt(m.min_health * 100)}%`), h('td', {}, fmt(m.quality, 2)), lead);
+      h('td', {}, m.id), h('td', {}, m.sex), editCell(m, 'age'), h('td', {}, m.juvenile ? 'yes' : ''),
+      h('td', {}, `${fmt(m.min_health * 100)}%`), editCell(m, 'fitness'), lead);
     if (cb.checked) tr.classList.add('sel');
     body.append(tr);
   }
   renderAdv();
   renderChrome();
 }
+// ---- inline editing of Fitness / Age cells
+const CELL = {
+  fitness: { label: 'fitness', show: (m) => fit2(m.fitness), start: (m) => Number(m.fitness).toFixed(2),
+    attrs: { min: 0.01, max: 1, step: 0.01 }, hint: 'a number between 0.01 and 1.00' },
+  age: { label: 'age', show: (m) => fmt(m.age, 0), start: (m) => String(m.age),
+    attrs: { min: 0, max: 60, step: 1 }, hint: 'a whole number between 0 and 60' },
+};
+function parseCell(field, text, m) {
+  const t = String(text).trim().replace(',', '.');
+  const v = t === '' ? NaN : Number(t);
+  const bad = (msg) => { throw new Error(msg); };
+  if (field === 'fitness') {
+    if (!Number.isFinite(v) || v < 0.01 || v > 1) bad(`Fitness must be a number between 0.01 and 1.00, not "${text}".`);
+    return v;
+  }
+  if (!Number.isInteger(v) || v < 0 || v > 60) bad(`Age must be a whole number between 0 and 60, not "${text}".`);
+  if (m.juvenile && v > 3) bad('A juvenile cannot be older than 3.');
+  return v;
+}
+function editCell(m, field) {
+  const c = CELL[field];
+  const td = h('td', { class: 'cell' });
+  td.append(h('button', { type: 'button', class: 'cell-edit', 'data-edit': true, disabled: readOnly() || S.busy,
+    'data-cell': field, 'data-id': m.id, 'aria-label': `Edit ${c.label} of animal ${m.id} (now ${c.show(m)})`,
+    title: `Click to edit ${c.label}`, onclick: () => startCellEdit(td, m, field) }, c.show(m)));
+  return td;
+}
+function startCellEdit(td, m, field) {
+  if (readOnly() || S.busy || td.querySelector('input')) return;
+  const c = CELL[field];
+  const input = h('input', { type: 'number', class: 'cell-input', ...c.attrs, value: c.start(m),
+    'aria-label': `${c.label[0].toUpperCase()}${c.label.slice(1)} of animal ${m.id}, ${c.hint}. Enter saves, Escape cancels.` });
+  let finished = false;
+  const cancel = (refocus) => {
+    if (finished) return;
+    finished = true;
+    renderHerd();
+    if (refocus) focusCell(m.id, field);
+  };
+  const commit = async () => {
+    let v;
+    try { v = parseCell(field, input.value, m); } catch (e) {
+      input.setAttribute('aria-invalid', 'true');
+      toast(e.message);
+      return;
+    }
+    if (String(v) === String(Number(c.start(m)))) { cancel(true); return; }
+    finished = true;
+    const res = await mutate((rev) => api('set_stats', chunkId(), rev, [m.id], field === 'fitness' ? v : null, field === 'age' ? v : null));
+    if (!res) { finished = false; input.setAttribute('aria-invalid', 'true'); input.focus(); return; }
+    focusCell(m.id, field);
+  };
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancel(true); }
+    else if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); commit(); }
+  });
+  input.addEventListener('blur', () => { setTimeout(() => { if (!finished && !S.busy && document.activeElement !== input) cancel(false); }, 0); });
+  clear(td);
+  td.append(input);
+  input.focus();
+  input.select();
+}
+function focusCell(id, field) {
+  $('herd-body').querySelector(`button[data-cell="${field}"][data-id="${id}"]`)?.focus();
+}
+
 function syncRowSel(cb) { cb.closest('tr')?.classList.toggle('sel', cb.checked); }
 
 function closeHerd() {
@@ -577,6 +683,8 @@ function renderHerdControls() {
   rm.disabled = ro || S.busy || n === 0;
   rm.textContent = n ? `Remove selected (${n})` : 'Remove selected';
   rm.setAttribute('aria-label', n ? `Remove ${n} selected animals` : 'Remove selected animals');
+  $('fitness-btn').textContent = n ? `Set fitness… (${n})` : 'Set fitness…';
+  $('fitness-btn').setAttribute('aria-label', n ? `Set fitness of ${n} selected animals` : 'Set fitness of the whole herd');
   const mv = $('move-btn');
   mv.setAttribute('aria-pressed', String(!!S.moving));
 }
@@ -600,7 +708,7 @@ function renderDrawer() {
 // ---------------------------------------------------------------- mutations
 const STALE_RE = /stale|changed in the meantime|refresh/i;
 
-async function mutate(fn) {
+async function mutate(fn, { onError = null } = {}) {
   if (S.busy || readOnly() || !S.data) return null;
   S.busy = true;
   renderChrome();
@@ -610,7 +718,7 @@ async function mutate(fn) {
     return res;
   } catch (e) {
     const msg = e.message || String(e);
-    toast(msg);
+    if (onError) onError(msg); else toast(msg);
     if (STALE_RE.test(msg)) { try { await afterChange(null); } catch (e2) { /* keep the first error visible */ } }
     return null;
   } finally {
@@ -706,6 +814,52 @@ function renderAdv() {
     for (const el of [sex, adult, age, tpl]) el.setAttribute('data-edit', '');
     body.append(h('tr', {}, h('td', {}, sex), h('td', {}, adult), h('td', {}, age), h('td', {}, tpl), h('td', {}, del)));
   });
+}
+
+async function openFitnessDialog() {
+  if (!S.herd || readOnly() || S.busy) return;
+  const d = S.herd;
+  const ids = [...S.checked];
+  const target = ids.length ? `${ids.length} selected animal${ids.length === 1 ? '' : 's'}` : `all ${d.members.length} animals in this herd`;
+  const mode = (v, label, checked) => h('label', { class: 'radio' }, h('input', { type: 'radio', name: 'fit-mode', value: v, checked }), label);
+  const num = (id, label, val) => h('label', { class: 'fld' }, label,
+    h('input', { type: 'number', id, min: 0.01, max: 1, step: 0.01, value: val, 'aria-label': label }));
+  const single = h('div', { class: 'fit-row', id: 'fit-single' }, num('fit-value', 'Fitness', '0.95'));
+  const range = h('div', { class: 'fit-row', id: 'fit-range', hidden: true }, num('fit-low', 'From', '0.60'), num('fit-high', 'to', '0.90'));
+  const modeBox = h('div', { class: 'fit-modes', role: 'radiogroup', 'aria-label': 'How to set fitness' },
+    mode('value', 'One value', true), mode('range', 'Random range', false));
+  const sync = () => {
+    const r = modeBox.querySelector('input:checked').value === 'range';
+    single.hidden = r; range.hidden = !r;
+  };
+  modeBox.addEventListener('change', sync);
+  const body = [h('p', {}, `Set fitness on ${target} of ${d.name} #${d.index}.`), modeBox, single, range,
+    h('p', { class: 'note' }, 'Fitness is between 0.01 and 1.00. You can undo this until you save.')];
+  const ctx = openModal({ title: 'Set fitness', body, buttons: [
+    { id: 'fit-cancel', label: 'Cancel', value: false },
+    { id: 'fit-apply', label: 'Apply', aria: 'Apply fitness', primary: true, value: true, onclick: async (c) => {
+      const range = modeBox.querySelector('input:checked').value === 'range';
+      const rd = (id) => { const t = $(id).value.trim().replace(',', '.'); return t === '' ? NaN : Number(t); };
+      const bad = (v) => !Number.isFinite(v) || v < 0.01 || v > 1;
+      let v = null, lo = null, hi = null;
+      if (range) {
+        lo = rd('fit-low'); hi = rd('fit-high');
+        if (bad(lo) || bad(hi)) { c.setError('Both ends of the range must be numbers between 0.01 and 1.00.'); return false; }
+        if (lo > hi) { c.setError('The low end of the range must not be above the high end.'); return false; }
+      } else {
+        v = rd('fit-value');
+        if (bad(v)) { c.setError('Fitness must be a number between 0.01 and 1.00.'); return false; }
+      }
+      const res = await mutate((rev) => api('set_herd_fitness', chunkId(), rev, d.index, v, lo, hi, ids.length ? ids : null),
+        { onError: (m) => c.setError(m) });
+      return res ? true : false;
+    } },
+  ] });
+  ctx.el.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.target.tagName === 'INPUT' && e.target.type === 'number') { e.preventDefault(); ctx.buttons['fit-apply'].click(); }
+  });
+  $('fit-value').focus();
+  $('fit-value').select();
 }
 
 async function removeSelected() {
@@ -808,7 +962,7 @@ async function openSavePreview() {
     h('h3', {}, 'Animals per species'),
   ];
   const any = groups.some((g) => g.rows.length);
-  if (!any) body.push(h('p', { class: 'note' }, 'No population count changes (heals, leaders and moves only).'));
+  if (!any) body.push(h('p', { class: 'note' }, 'No population count changes (heals, leaders, moves, fitness and age only).'));
   for (const g of groups) {
     if (!g.rows.length) continue;
     if (groups.length > 1) body.push(h('p', {}, g.name));
@@ -958,6 +1112,9 @@ async function init() {
   $('adv-row').addEventListener('click', () => { S.adv.push({ sex: 'F', adult: true, age: '', template: '' }); renderAdv(); renderChrome(); });
   $('adv-go').addEventListener('click', advancedAdd);
   $('remove-btn').addEventListener('click', removeSelected);
+  $('fitness-btn').addEventListener('click', openFitnessDialog);
+  $('player-toggle').addEventListener('change', drawPlayer);
+  $('centre-btn').addEventListener('click', centreOnPlayer);
   $('move-btn').addEventListener('click', () => (S.moving ? exitMove() : enterMove()));
   $('move-apply').addEventListener('click', applyMove);
   $('move-cancel').addEventListener('click', exitMove);
@@ -1008,6 +1165,9 @@ async function init() {
 // test hook: screen position (container px) of a herd marker, and the map instance
 window.__woh2 = {
   herdPoint: (i) => { const m = markers.get(i); if (!m) return null; const p = map.latLngToContainerPoint(m.getLatLng()); return [p.x, p.y]; },
+  playerPoint: () => { if (!playerMarker) return null; const p = map.latLngToContainerPoint(playerMarker.getLatLng()); return [p.x, p.y]; },
+  get player() { return S.player; },
+  get size() { return S.size; },
   get map() { return map; },
   api: (...a) => api(...a),
   get state() { return S.st; },

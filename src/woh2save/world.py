@@ -1,16 +1,21 @@
 """World chunk (MapNN / Hub / MainMenu01) section table."""
 from __future__ import annotations
 
+import math
 import struct
 from dataclasses import dataclass
 
 from .container import SaveFormatError
 
-__all__ = ["POPULATION", "NEXT_ANIMAL_ID", "Section", "WorldChunk"]
+__all__ = ["POPULATION", "NEXT_ANIMAL_ID", "PLAYER", "PlayerPose", "Section", "WorldChunk",
+           "read_player"]
 
 POPULATION = 0xCB8501E0
 NEXT_ANIMAL_ID = 0xBDE5D9DA
+PLAYER = 0xA1900FEF
 TABLE_TAG = 0x3619636B
+_PLAYER_HEADER = bytes.fromhex("01000000" "01" "01" "55000000" "01" "50000000")
+_PLAYER_SIZE = 15 + 80
 
 
 def _align8(x: int) -> int:
@@ -88,3 +93,33 @@ class WorldChunk:
         if len(sec.data) < 4:
             raise SaveFormatError("next-animal-id section shorter than 4 bytes")
         sec.data = struct.pack("<I", value) + sec.data[4:]
+
+
+@dataclass
+class PlayerPose:
+    """Player pawn pose: location in cm, yaw in degrees (0 = +X, positive toward +Y)."""
+
+    x: float
+    y: float
+    z: float
+    yaw_deg: float
+
+
+def read_player(world: WorldChunk) -> PlayerPose | None:
+    """Player pose from the world chunk, or None when the section is missing, empty or its
+    header bytes are not the known ones.  Read-only: this section is never written."""
+    try:
+        data = world.get(PLAYER).data
+    except KeyError:
+        return None
+    if len(data) < _PLAYER_SIZE or data[:15] != _PLAYER_HEADER:
+        return None
+    v = struct.unpack_from("<10d", data, 15)
+    if not all(math.isfinite(f) for f in v):
+        return None
+    qz, qw = v[2], v[3]
+    yaw = math.degrees(2.0 * math.atan2(qz, qw))
+    yaw = (yaw + 180.0) % 360.0 - 180.0
+    if yaw == -180.0:
+        yaw = 180.0
+    return PlayerPose(v[4], v[5], v[6], yaw)
