@@ -7,7 +7,7 @@ from pathlib import Path
 
 from woh2save.edits import MapEditor
 
-from . import paths
+from . import paths, setup
 from .calibration import (
     MapCalibration,
     builtin_maps_dir,
@@ -17,6 +17,8 @@ from .calibration import (
 )
 from .session import EditSession
 from .species import common_name
+
+SETUP_MAP = "Game_0/World_0/Map01"          # New Laurentia, the default for a new picture
 
 
 def _m(cm: float) -> float:
@@ -60,7 +62,8 @@ def _field(obj, name, default=None):
 
 
 class EditorApi:
-    def __init__(self) -> None:
+    def __init__(self, first_run: bool = False) -> None:
+        self._first_run = first_run             # offer the setup dialog until it was done once
         self._path: str | None = None
         self._session: EditSession | None = None
         self._stamp = None                      # safety.FileStamp of the file as opened/saved
@@ -89,7 +92,10 @@ class EditorApi:
     def _image_file(self, cal: MapCalibration | None) -> Path | None:
         if cal is None or not cal.image:
             return None
-        for base in (paths.app_data_dir(), paths.repo_root()):
+        bases = [paths.app_data_dir()]
+        if not paths.is_frozen():               # source checkout: also look in ./local
+            bases.append(paths.repo_root())
+        for base in bases:
             p = base / cal.image
             if p.is_file():
                 return p
@@ -101,7 +107,50 @@ class EditorApi:
 
     # ---------------------------------------------------------------- API
     def default_save_path(self) -> str | None:
+        remembered = setup.load_settings().get("save_path")
+        if remembered and Path(remembered).is_file():
+            return str(remembered)
         return paths.default_save_path()
+
+    # ---------------------------------------------------------------- first-run setup
+    def _builtin_maps(self) -> dict[str, MapCalibration]:
+        """The shipped calibrations: the maps a user can supply a picture for."""
+        return load_calibrations([builtin_maps_dir()])
+
+    def _setup_row(self, chunk: str, builtin: MapCalibration) -> dict:
+        cal = self._calibrations().get(chunk) or builtin
+        has_image = self._image_file(cal) is not None
+        return {"chunk": chunk, "display_name": cal.display_name, "has_image": has_image,
+                "image_size": list(cal.image_size) if has_image else None}
+
+    def setup_status(self) -> dict:
+        return {"needed": self._first_run and not setup.load_settings().get("setup_done"),
+                "save_path": self.default_save_path(),
+                "auto_save_path": paths.default_save_path(),
+                "maps": [self._setup_row(c, cal)
+                         for c, cal in sorted(self._builtin_maps().items())]}
+
+    def set_map_image(self, path: str, chunk: str = SETUP_MAP) -> dict:
+        builtin = self._builtin_maps().get(chunk)
+        if builtin is None:
+            raise ValueError(f"No map picture can be set for {chunk!r}")
+        cal = setup.import_map_image(path, builtin)
+        self._calibrations()[chunk] = cal
+        return {"has_image": True, "image_size": list(cal.image_size)}
+
+    def finish_setup(self, save_path: str | None = None) -> dict:
+        changes: dict = {"setup_done": True}
+        text = str(save_path or "").strip().strip('"')
+        if text:
+            chosen = Path(text)
+            if not chosen.is_file():
+                raise ValueError(f"Save file not found: {chosen}")
+            auto = paths.default_save_path()
+            # do not pin the auto-found save, so a newer account is still picked up later
+            same = auto is not None and chosen.resolve() == Path(auto).resolve()
+            changes["save_path"] = None if same else str(chosen)
+        setup.save_settings(**changes)
+        return {"save_path": self.default_save_path()}
 
     def open_save(self, path: str) -> dict:
         return self._open(str(path), 0)

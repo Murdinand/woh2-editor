@@ -42,6 +42,7 @@ def _list_processes() -> list[str]:
         out = subprocess.run(
             ["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True,
             timeout=15, check=False, stdin=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NO_WINDOW,  # no console flash from the exe
         ).stdout
     except (OSError, subprocess.SubprocessError):
         return []
@@ -152,7 +153,7 @@ def check_editable(save_bytes: bytes) -> tuple[bool, str]:
                        "- opened read-only.")
     if digest not in KNOWN_FINGERPRINTS:
         return False, ("This save's format (game version) isn't one the editor knows "
-                       "yet, so it opened read-only.")
+                       f"yet, so it opened read-only. Format code to report: {digest[:12]}")
     return True, ""
 
 

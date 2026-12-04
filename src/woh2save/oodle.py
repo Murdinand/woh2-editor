@@ -1,9 +1,12 @@
 """Oodle (Kraken) decompression backends and a stored-block stream builder."""
 from __future__ import annotations
 
+import functools
 import os
 import sys
 from typing import Protocol
+
+from .gamedir import find_oodle_dll
 
 __all__ = ["OodleBackend", "OodleUnavailable", "OodleError", "get_backend", "stored_stream"]
 
@@ -79,14 +82,32 @@ class _CtypesBackend:
         return dst.raw[:raw_size]
 
 
+@functools.lru_cache(maxsize=1)
+def _installed_dll_backend() -> OodleBackend | None:
+    """Backend over an installed Oodle DLL, or None.  Looked up once per run."""
+    if sys.platform != "win32":
+        return None
+    path = find_oodle_dll()
+    if path is None:
+        return None
+    try:
+        return _CtypesBackend(path)
+    except OodleUnavailable:
+        return None
+
+
 def get_backend(dll_path: str | os.PathLike | None = None) -> OodleBackend:
     """Return an Oodle backend.
 
-    With ``dll_path`` use the ctypes backend over ``oo2core_9_win64.dll``
-    (Windows only); otherwise try ``pyooz``. Raises :class:`OodleUnavailable`.
+    With ``dll_path`` use the ctypes backend over ``oo2core_9_win64.dll`` (Windows only).
+    Otherwise use a DLL found by :func:`~woh2save.gamedir.find_oodle_dll` when there is a
+    loadable one, and ``pyooz`` when not. Raises :class:`OodleUnavailable`.
     """
     if dll_path is not None:
         return _CtypesBackend(dll_path)
+    found = _installed_dll_backend()
+    if found is not None:
+        return found
     try:
         import ooz
     except ImportError as exc:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 
@@ -14,6 +15,11 @@ def app_data_dir() -> Path:
     if os.name == "nt" and os.environ.get("APPDATA"):
         return Path(os.environ["APPDATA"]) / "woh2-editor"
     return Path.home() / ".woh2-editor"
+
+
+def is_frozen() -> bool:
+    """True inside the packaged exe."""
+    return bool(getattr(sys, "frozen", False))
 
 
 def repo_root() -> Path:

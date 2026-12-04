@@ -16,3 +16,6 @@ local/
 # local-only big mock map image (see web/mock/make_mock.py --image)
 src/woh2editor/web/mock/get_map_image.json
 _shots/
+
+# notes about the author's own machine
+docs/PROJECT_INSTRUCTIONS.md

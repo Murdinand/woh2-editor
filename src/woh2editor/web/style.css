@@ -213,3 +213,8 @@ button[aria-pressed="true"] { background: #2d5f9a; border-color: #3d7bc4; }
 .pop-table-wrap { max-height: 240px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
 .pop-preview .cmp th[scope=row] { text-align: left; font-weight: normal; color: var(--text); padding: 3px 8px; border-top: 1px solid #262a2e; }
 .pop-preview .cmp thead th { position: sticky; top: 0; background: var(--bg-2); }
+
+/* ---- M4: first-run setup ---- */
+.setup-row { display: flex; gap: 6px; }
+.setup-row input { flex: 1; min-width: 0; }
+#empty-msg.busy { z-index: 1500; color: var(--text); background: rgba(0,0,0,.55); }

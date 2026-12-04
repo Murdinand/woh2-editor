@@ -196,7 +196,9 @@ async function setupBackdrop() {
   const d = S.data;
   let img = null;
   if (d.has_image) img = await api('get_map_image', d.chunk).catch(() => null);
-  S.size = img && d.image_size ? d.image_size : FALLBACK_SIZE;
+  // a calibrated map keeps its own pixel size even when the picture is missing, so the grid, herds
+  // and "Centre on me" sit inside the pan bounds (the calibration is in that image's pixels)
+  S.size = d.image_size || FALLBACK_SIZE;
   if (img && d.image_size) {
     imageLayer = L.imageOverlay(img, [[0, 0], [S.size[1], S.size[0]]]).addTo(map);
     imageLayer.bringToBack();
@@ -334,7 +336,7 @@ function onFilterChanged() {
 
 // ---------------------------------------------------------------- save / map loading
 async function openSave(path) {
-  const res = await api('open_save', path);
+  const res = await withBusyNotice('Opening save… this can take a few seconds.', () => api('open_save', path));
   S.save = res;
   S.baselines = new Map();
   S.checked = new Set();
@@ -350,6 +352,24 @@ async function openSave(path) {
   $('st-path').title = res.path;
   if (!res.maps.length) { toast('No populated world maps found in this save.'); return; }
   await loadMap(res.maps[0].chunk);
+}
+
+/** Show a notice over the map and block a second Open while a slow call runs. */
+async function withBusyNotice(text, fn) {
+  const msg = $('empty-msg'), btn = $('open-btn');
+  const before = { text: msg.textContent, hidden: msg.hidden };
+  msg.textContent = text;
+  msg.hidden = false;
+  msg.classList.add('busy');
+  btn.disabled = true;
+  try {
+    return await fn();
+  } finally {
+    msg.textContent = before.text;
+    msg.hidden = before.hidden;
+    msg.classList.remove('busy');
+    btn.disabled = false;
+  }
 }
 
 /** Opening another save while edits are pending needs an in-app confirmation. */
@@ -1323,6 +1343,46 @@ const saveCalibration = guard(async () => {
   redraw();
 });
 
+// ---------------------------------------------------------------- first-run setup
+async function openSetupDialog() {
+  const st = await api('setup_status');
+  const native = (name) => !!window.pywebview?.api?.[name];
+  const field = (id, label, value, picker, placeholder) => {
+    const input = h('input', { type: 'text', id, spellcheck: 'false', value, placeholder, 'aria-label': label });
+    const browse = native(picker) && h('button', { type: 'button', 'aria-label': `Browse for the ${label.toLowerCase()}`,
+      onclick: guard(async () => { const p = await api(picker); if (p) input.value = p; }) }, 'Browse');
+    return { input, row: h('div', { class: 'setup-row' }, input, browse) };
+  };
+  const save = field('setup-save', 'Save file', st.save_path || '', 'pick_save', 'Path to SaveData.nrgs');
+  const pictures = st.maps.map((m, i) => ({ map: m, ...field(`setup-image-${i}`, `${m.display_name} map picture`, '',
+    'pick_image', m.has_image ? 'Already set up. Leave empty to keep it.' : 'Path to a PNG or JPEG (optional)') }));
+  const body = [
+    h('p', {}, 'This is an unofficial tool. Editing saves can break them, so close the game and keep your own copy of your save.'),
+    h('h3', {}, 'Your save'),
+    save.row,
+    h('p', { class: 'note' }, st.auto_save_path ? 'Your newest save was found automatically.'
+      : 'No save was found automatically. It is normally in %LOCALAPPDATA%\\WOTH2\\Saved\\SaveGames\\Account_…\\SaveData.nrgs'),
+    ...pictures.flatMap((p) => [h('h3', {}, `Map picture of ${p.map.display_name} (optional)`), p.row]),
+    h('p', { class: 'note' }, 'The editor ships no maps. Choose your own top-down picture of a reserve, then use Calibrate to line the herds up. Without one, herds show on a grid.'),
+  ];
+  const ctx = openModal({ title: 'Set up the editor', body, buttons: [
+    { id: 'setup-skip', label: 'Skip for now', value: false, onclick: async () => { await api('finish_setup', null); } },
+    { id: 'setup-finish', label: 'Finish', primary: true, value: true, focus: true, onclick: async () => {
+      for (const p of pictures) {
+        const picture = p.input.value.trim();
+        if (picture) await api('set_map_image', picture, p.map.chunk);
+      }
+      await api('finish_setup', save.input.value.trim() || null);
+    } },
+  ] });
+  if (!(await ctx.done)) return;
+  const path = save.input.value.trim();
+  if (path) $('save-path').value = path;
+  // The open save stays open (keeping unsaved edits); only a different file is (re)opened.
+  if (path && path !== S.save?.path) await requestOpen(path);
+  else if (S.data) await loadMap(S.data.chunk);
+}
+
 // ---------------------------------------------------------------- wiring
 async function init() {
   initMap();
@@ -1403,7 +1463,13 @@ async function init() {
   }
   const def = await api('default_save_path').catch((e) => { toast(e.message || String(e)); return null; });
   if (def) $('save-path').value = def;
-  if (MOCK && def) await guard(openSave)(def);
+  if (MOCK) {
+    if (def) await guard(openSave)(def);
+    return;
+  }
+  $('setup-btn').hidden = false;
+  $('setup-btn').addEventListener('click', guard(openSetupDialog));
+  await guard(async () => { if ((await api('setup_status')).needed) await openSetupDialog(); })();
 }
 
 // test hook: screen position (container px) of a herd marker, and the map instance

@@ -1,0 +1,61 @@
+[size=5][b]WoH2 Save Editor (beta)[/b][/size]
+An unofficial save editor for Way of the Hunter 2. It opens your save, shows every herd of the reserve on a map, and lets you change herds, animals and whole populations.
+
+[color=#ff7b72][b]Back up your save before you use it.[/b][/color] This tool is not made, supported or endorsed by Nine Rocks Games or THQ Nordic. Editing saves can break them, and a game update can change the save format at any time. You use it at your own risk.
+
+[size=4][b]Download[/b][/size]
+The editor is a program, so it is hosted on GitHub rather than here: [url=https://github.com/Murdinand/woh2-editor/releases]download it from GitHub Releases[/url]. The source code is in the [url=https://github.com/Murdinand/woh2-editor]same repository[/url].
+
+[size=4][b]What it does[/b][/size]
+[list]
+[*]Shows every herd at its live position, plus where you are standing in the save
+[*]Lists each animal's sex, age, fitness, health and leader flag
+[*]Heals a herd or the whole map
+[*]Adds and removes animals, changes herd leaders, moves herds
+[*]Edits fitness and age, one animal or a whole herd
+[*]Grows or shrinks species and changes fitness map-wide, with a preview first
+[*]Undo, redo and a change list until you press Save
+[/list]
+
+[size=4][b]Protecting your save[/b][/size]
+[list]
+[*]A backup is made before every write, and you can restore it from the editor
+[*]It will not save while the game is running, or if the save changed after you opened it
+[*]Every file is checked before it replaces your save
+[*]A save format it does not know opens read-only
+[/list]
+
+[size=4][b]Install[/b][/size]
+[list=1]
+[*]Download WoH2SaveEditor-0.9.0.zip from [url=https://github.com/Murdinand/woh2-editor/releases]GitHub Releases[/url] and extract it to any folder (not the game folder; no mod manager)
+[*]Run WoH2SaveEditor.exe
+[*]In the setup window check the save it found, optionally choose your own map pictures, and press Finish
+[/list]
+The exe is not code-signed, so Windows SmartScreen may warn you: choose [i]More info[/i], then [i]Run anyway[/i]. Some antivirus programs flag unsigned single-file Python programs. The [url=https://github.com/Murdinand/woh2-editor]full source code[/url] is public if you would rather check it or build it yourself.
+
+[size=4][b]How to use it safely[/b][/size]
+[list=1]
+[*]Close the game
+[*]Turn off Steam Cloud for the game while you test edits
+[*]Make your edits and press Save
+[*]Load the save in game, and keep the backup until the game has saved it again itself
+[/list]
+
+[size=4][b]Maps[/b][/size]
+No map pictures are included. Herds show on a plain grid, which works for editing. You can add your own top-down picture of New Laurentia or Kilimaya in Setup, then line the herds up with Calibrate. A picture framed very differently from a full overhead view takes many steps to line up.
+
+[size=4][b]Good to know[/b][/size]
+[list]
+[*]This is a beta. Moving herds, adding animals and editing fitness have been checked in game; other edits have had less testing
+[*]The game may later split young males you added into their own groups
+[*]Herd positions are where the animals are now, not the static icons on the in-game map
+[/list]
+
+[size=4][b]Requirements[/b][/size]
+Windows 10 or 11 with the Microsoft Edge WebView2 Runtime (already part of Windows 11), and Way of the Hunter 2.
+
+[size=4][b]Reporting problems[/b][/size]
+Use the Bugs tab or [url=https://github.com/Murdinand/woh2-editor/issues]GitHub issues[/url]. Include the message the editor shows (with the format code, if any) and your game version. Please do not post your save unless asked.
+
+[size=4][b]Licence and credits[/b][/size]
+Open source under the GNU GPL v3 or later. Save decompression uses pyooz (GPLv3+). Also built with pywebview, Leaflet and Python. Details are in THIRD_PARTY_NOTICES.md in the download. The source of pyooz is at [url=https://pypi.org/project/pyooz/0.0.8/]pypi.org/project/pyooz[/url].

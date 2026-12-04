@@ -387,3 +387,39 @@ Change labels: "+152 Wood Bison across 41 herds", "−20% Northwestern Wolf (−
 - Preview table (per species before → after: total, F/M/juv, mean fitness) updates on input
   (debounced); Apply is enabled only after a fresh preview; applying closes the dialog and shows the
   change in the change list; normal Save flow afterwards.
+
+---------------------------------------------------------------------------------------------
+# M4 contracts — packaging: single Windows exe, first-run setup, Oodle lookup
+
+## Oodle (`woh2save`)
+Way of the Hunter 2 (checked 2026-12-04, Steam build) ships **no** `oo2core_9_win64.dll`: Oodle is
+linked into the game exe. So the DLL is optional and `pyooz` is what normally runs.
+- `gamedir.find_game_dirs() -> list[Path]`: `$WOH2_GAME_DIR` if set, else the game folder in every
+  Steam library (Steam path from the registry + `steamapps/libraryfolders.vdf`). Never raises.
+- `gamedir.find_oodle_dll() -> Path | None`: `$WOH2_OODLE_DLL` if it is a file, else the first
+  `oo2core_*_win64.dll` below a game folder.
+- `get_backend(dll_path=None)`: explicit path -> ctypes. Otherwise a found DLL (silently skipped
+  when it cannot be loaded), then `pyooz`. The DLL is never copied or bundled.
+
+## Setup (`woh2editor.setup`, `EditorApi`)
+- Settings live in `<app data>/settings.json`: `{setup_done: bool, save_path: str | null}`.
+- `EditorApi(first_run=False)`; only the real app passes True.
+- `default_save_path()`: the remembered save when it still exists, else the newest one found.
+- `setup_status() -> {needed, save_path, auto_save_path, maps: [{chunk, display_name, has_image,
+  image_size}]}`: one entry per built-in calibration (New Laurentia, Kilimaya), in chunk order.
+- `set_map_image(path, chunk=New Laurentia) -> {has_image, image_size}`: PNG or JPEG only (checked by header). Copied to
+  `<app data>/local/maps/<slug>.<ext>`; a calibration override is written for the image's size
+  (same size as the built-in one: same numbers; otherwise scaled by width and centred), starting
+  from the built-in calibration, to be fine-tuned with Calibrate.
+- `finish_setup(save_path=None) -> {save_path}`: the file must exist; a path equal to the
+  auto-found one is not remembered (so new accounts are still picked up). Sets `setup_done`.
+- Desktop only (`desktop.DesktopApi`): `pick_save() -> str | null`, `pick_image() -> str | null`.
+
+## UI
+First start shows the setup dialog (save file, optional map picture, safety note, "Skip for now" /
+"Finish"); the "Setup…" button reopens it. Not available in mock mode.
+
+## Exe (`packaging/build_exe.py`)
+`python packaging/build_exe.py` -> `dist/WoH2SaveEditor.exe` (one file, no console). Ships the web
+UI without `web/mock`, the calibration JSON, Leaflet, `LICENSE` and `THIRD_PARTY_NOTICES.md`. Never ships map images, icons, saves or an
+Oodle DLL. The exe name must not start with `WOTH2` (the game-running check).

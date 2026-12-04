@@ -4,14 +4,16 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "woh2-editor"
-version = "0.0.1"
+version = "0.9.0"
 description = "Save editor for Way of the Hunter 2"
 requires-python = ">=3.11"
+license = { text = "GPL-3.0-or-later" }
 dependencies = []
 
 [project.optional-dependencies]
 oodle = ["pyooz>=0.0.8"]
 ui = ["pywebview>=5"]
+build = ["pyinstaller>=6", "pyooz>=0.0.8", "pywebview>=5"]
 dev = ["pytest>=8", "ruff>=0.6", "pyooz>=0.0.8", "pywebview>=5"]
 
 [project.scripts]
