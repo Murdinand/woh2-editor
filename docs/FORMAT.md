@@ -98,7 +98,7 @@ Animal IDs are per map. next_id must always exceed every ID in use.
   Empty groups have N=0, leader=0. Map01 s1: 691 groups, 659 with members; Hub: 98, all populated.
 - Herds are only editable when every member id is a live animal (others stay opaque).
 - Flag 3 seen once (an old CervusCanadensisNelsoni bull); flag 4 never seen.
-- State entries are 4 + 36 + 18k bytes (k = extra items); u32 4 at id+14 in every entry.
+- State entries are 4 + 36 + 18k bytes (k = extra items, 15 seen); u32 4 at id+14 in every entry.
   Extended items contain a float and `03 ff ff ff ff`.
 - Health tails seen: 28 (healthy) and 46 (one wound record).
 - Asset table: ~16 DA_GroupConfig pairs first, then AnimalConfig/Subspecies pairs; it can

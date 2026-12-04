@@ -32,7 +32,8 @@ __all__ = [
 ANIMAL_SIZE = 105
 HEALTHY_TAIL_SIZE = 28
 _STATE_STD = 40            # u32 id + 36 bytes
-_STATE_STEP = 18           # longer variants seen: 58, 76, 94 (= 40 + 18*k)
+_STATE_STEP = 18           # longer variants are 40 + 18*k; seen up to 310 (k = 15)
+_STATE_MAX = 4096          # no entry longer than this is considered
 _MAX_HEALTH_TAIL = 4096
 _ONE3 = struct.pack("<3d", 1.0, 1.0, 1.0)
 _ONE3_RE = re.compile(re.escape(_ONE3))
@@ -309,7 +310,10 @@ def _walk_state(b: bytes, start: int, ids: list[int], table_off: int) -> list[in
     standard lengths + structural check (u32 4 at id+14), standard lengths, any length.
     """
     n = len(ids)
-    std = [_STATE_STD + _STATE_STEP * k for k in range(0, 12)]
+    # Every length the format allows, not just the ones seen so far: a missing one sends the
+    # search to the any-length pass, which is very slow and can split entries in the wrong place
+    # (the bytes inside an entry can look like the next animal id).
+    std = range(_STATE_STD, _STATE_MAX, _STATE_STEP)
 
     def final_ok(pos: int) -> bool:
         return pos + 4 <= table_off and pos + 4 + 12 * _u32(b, pos) == table_off
@@ -324,7 +328,7 @@ def _walk_state(b: bytes, start: int, ids: list[int], table_off: int) -> list[in
         # every state entry seen has u32 4 at id+14..id+18 (14 bytes, u32 4, then the rest)
         return pos + 22 <= table_off and _u32(b, pos + 4 + 14) == 4
 
-    for strict, lengths in ((True, std), (False, std), (False, range(8, 4096))):
+    for strict, lengths in ((True, std), (False, std), (False, range(8, _STATE_MAX))):
         if _u32(b, start) != ids[0] or (strict and not shape_ok(start)):
             continue
         prev: list[dict[int, int]] = [{start: -1}]
