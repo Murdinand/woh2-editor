@@ -1,0 +1,11 @@
+{
+  "map_chunk": "Game_0/World_0/Map02",
+  "display_name": "Kilimaya",
+  "image": "local/maps/kilimaya.png",
+  "image_size": [3128, 2343],
+  "orientation": "x_right_y_down",
+  "cm_per_px": 435.56,
+  "origin_px": [1333.8, 1170.1],
+  "calibrated_from": "3 landmark saves (player position while standing on the lodge, the far-west cabin and the far-east cabin) matched to pin positions on 3 stitched strips of an online terrain map; least-squares fit (2026-12-04)",
+  "accuracy_note": "about +/-25 m (residuals 11, 15 and 25 m at the 3 landmarks); fine-tune in the editor"
+}

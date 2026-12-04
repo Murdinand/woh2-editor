@@ -80,3 +80,31 @@ def test_species_cover_fixtures(fixture_dir):
         pop = Population.parse(WorldChunk.parse(s.read(f"Game_0/World_0/{m}")).get(POPULATION).data)
         for k in {pop.species_name(a) for a in pop.animals}:
             assert k in COMMON_NAMES, k
+
+
+def test_kilimaya_calibration_shipped():
+    c = load_calibrations([MAPS])["Game_0/World_0/Map02"]
+    assert c.display_name == "Kilimaya"
+    assert c.image_size == (3128, 2343)
+    # The three landmark saves used for the fit (player position in cm -> map pixel).
+    for (x, y), (px, py) in [((-14463.4, -229642.7), (1305, 647)),
+                             ((-464363.0, -100924.0), (265, 938)),
+                             ((452172.9, -205046.0), (2370, 697))]:
+        gx, gy = c.world_to_image(x, y)
+        assert abs(gx - px) < 7 and abs(gy - py) < 7  # about 30 m
+
+
+def test_kilimaya_herds_inside_image(save_path):
+    """Needs saves with Kilimaya herds (WOH2_FIXTURES); skipped when the save has none."""
+    pytest.importorskip("ooz")
+    from woh2save.container import SaveFile
+    from woh2save.edits import MapEditor
+    chunk = "Game_0/World_0/Map02"
+    sf = SaveFile.load(save_path)
+    if chunk not in sf.names():
+        pytest.skip("no Kilimaya chunk")
+    c = load_calibrations([MAPS])[chunk]
+    herds = MapEditor(sf, chunk).pop.herds
+    for h in herds:
+        px, py = c.world_to_image(*h.transform.location[:2])
+        assert 0 <= px < c.image_size[0] and 0 <= py < c.image_size[1]
